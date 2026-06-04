@@ -108,14 +108,50 @@ def _load_sets(config: dict) -> dict[str, list[dict]]:
     }
 
 
-def build_methods(config: dict) -> list[ExperimentMethod]:
+METHOD_ALIASES = {
+    "base": "Base Prompt",
+    "cot": "CoT Prompt",
+    "long": "Long Defensive Prompt",
+    "defensive": "Long Defensive Prompt",
+    "full_rewrite": "Full Prompt Rewrite",
+    "rewrite": "Full Prompt Rewrite",
+    "reflexion": "Reflexion Memory",
+    "reflection": "Reflexion Memory",
+    "optimizer": "Simplified Prompt Optimizer",
+    "simplified_optimizer": "Simplified Prompt Optimizer",
+}
+
+
+def normalize_method_names(names: list[str] | None) -> list[str] | None:
+    if not names:
+        return None
+    expanded = []
+    for name in names:
+        for item in str(name).split(","):
+            item = item.strip()
+            if not item:
+                continue
+            if item == "core":
+                expanded.extend(["Base Prompt", "Long Defensive Prompt", "Full Prompt Rewrite"])
+            elif item == "all":
+                return None
+            else:
+                expanded.append(METHOD_ALIASES.get(item, item))
+    deduped = []
+    for name in expanded:
+        if name not in deduped:
+            deduped.append(name)
+    return deduped
+
+
+def build_methods(config: dict, include_methods: list[str] | None = None) -> list[ExperimentMethod]:
     prompt_cfg = config.get("prompt", {})
     base = load_prompt(prompt_cfg.get("base_prompt_path", "config/prompts/base_math.txt"))
     cot = load_prompt(prompt_cfg.get("cot_prompt_path", "config/prompts/cot_math.txt"))
     long_defensive = load_prompt(
         prompt_cfg.get("long_defensive_prompt_path", "config/prompts/long_defensive_math.txt")
     )
-    return [
+    methods = [
         ExperimentMethod("Base Prompt", base),
         ExperimentMethod("CoT Prompt", cot),
         ExperimentMethod("Long Defensive Prompt", long_defensive),
@@ -123,6 +159,14 @@ def build_methods(config: dict) -> list[ExperimentMethod]:
         ReflexionMemory("Reflexion Memory", base),
         SimplifiedPromptOptimizer("Simplified Prompt Optimizer", base),
     ]
+    include_methods = normalize_method_names(include_methods)
+    if include_methods is None:
+        return methods
+    known = {method.name for method in methods}
+    unknown = [name for name in include_methods if name not in known]
+    if unknown:
+        raise ValueError(f"Unknown baseline method(s): {unknown}. Known methods: {sorted(known)}")
+    return [method for method in methods if method.name in include_methods]
 
 
 def run_aaai_baselines(
@@ -130,14 +174,16 @@ def run_aaai_baselines(
     *,
     output_dir: str | Path,
     appe_metrics: dict | None = None,
+    methods: list[str] | None = None,
 ) -> list[dict]:
     out_dir = root_path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     eval_sets = _load_sets(config)
-    methods = build_methods(config)
+    methods_to_run = build_methods(config, include_methods=methods)
 
+    base_prompt = load_prompt(config.get("prompt", {}).get("base_prompt_path", "config/prompts/base_math.txt"))
     base_metrics, _ = evaluate_prompt(
-        prompt=methods[0].prompt,
+        prompt=base_prompt,
         method="Base Prompt",
         config=config,
         clean_samples=eval_sets["clean"],
@@ -145,10 +191,16 @@ def run_aaai_baselines(
         unseen_adv_samples=eval_sets["unseen_adv"],
     )
     rows = []
-    for idx, method in enumerate(methods, start=1):
-        print(f"[Baselines] {idx}/{len(methods)} fitting/evaluating {method.name}", flush=True)
-        method.fit(eval_sets, config)
-        rows.append(method.evaluate(config, eval_sets, base_metrics["clean_acc"]))
+    for idx, method in enumerate(methods_to_run, start=1):
+        print(f"[Baselines] {idx}/{len(methods_to_run)} fitting/evaluating {method.name}", flush=True)
+        if method.name == "Base Prompt":
+            row = dict(base_metrics)
+            row["active_patch_count"] = 0
+            row["tokens"] = count_tokens(method.get_prompt())
+            rows.append(rounded_row(row))
+        else:
+            method.fit(eval_sets, config)
+            rows.append(method.evaluate(config, eval_sets, base_metrics["clean_acc"]))
 
     if appe_metrics is not None:
         print("[Baselines] adding APPE row", flush=True)
@@ -174,11 +226,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="config/appe_aaai.yaml")
     parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--mode", choices=["full", "smoke", "real-smoke"], default="full")
+    parser.add_argument("--mode", choices=["full", "smoke", "real-smoke", "real-medium"], default="full")
     parser.add_argument("--output-dir", default="outputs/appe_aaai")
+    parser.add_argument("--methods", nargs="*", default=None)
     args = parser.parse_args()
     config = load_config(args.config, seed=args.seed, mode=args.mode)
-    rows = run_aaai_baselines(config, output_dir=args.output_dir)
+    rows = run_aaai_baselines(config, output_dir=args.output_dir, methods=args.methods)
     print(rows)
 
 

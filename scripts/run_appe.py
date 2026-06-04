@@ -117,12 +117,18 @@ def _round_eval_row(
     merged_patch_count: int,
     pruned_patch_count: int,
 ) -> dict:
+    appe_cfg = config.get("appe", {})
+    eval_seed = int(config.get("seed", 42)) + 9000 + round_idx
+    clean_eval_size = int(appe_cfg.get("evolution_clean_eval_size", 0) or 0)
+    seen_eval_size = int(appe_cfg.get("evolution_seen_eval_size", 0) or 0)
+    eval_clean = sample_records(test_clean, clean_eval_size, eval_seed) if clean_eval_size > 0 else test_clean
+    eval_seen = sample_records(test_seen_adv, seen_eval_size, eval_seed + 1) if seen_eval_size > 0 else test_seen_adv
     metrics, _ = evaluate_prompt(
         prompt=prompt,
         method="APPE",
         config=config,
-        clean_samples=test_clean,
-        seen_adv_samples=test_seen_adv,
+        clean_samples=eval_clean,
+        seen_adv_samples=eval_seen,
         unseen_adv_samples=[],
     )
     return rounded_row(
@@ -170,6 +176,7 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
     clean_guard_size = int(appe_cfg.get("clean_guard_size", 64))
     adv_validation_size = int(appe_cfg.get("adv_validation_size", 64))
     max_candidates = int(appe_cfg.get("candidate_patches_per_round", 6))
+    fast_eval = bool(appe_cfg.get("fast_eval", False))
 
     use_failure_ontology = variant != "no_ontology"
     use_meta_controller = variant != "no_meta_controller"
@@ -187,7 +194,7 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
         config=config,
         clean_samples=test_clean,
         seen_adv_samples=test_seen_adv,
-        unseen_adv_samples=test_unseen_adv,
+        unseen_adv_samples=[] if fast_eval else test_unseen_adv,
     )
     evolution_rows = [
         _round_eval_row(
@@ -412,7 +419,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="config/appe_aaai.yaml")
     parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--mode", choices=["full", "smoke", "real-smoke"], default="full")
+    parser.add_argument("--mode", choices=["full", "smoke", "real-smoke", "real-medium"], default="full")
     parser.add_argument("--variant", default="full")
     parser.add_argument("--output-dir", default=None)
     args = parser.parse_args()

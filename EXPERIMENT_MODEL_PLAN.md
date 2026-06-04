@@ -55,6 +55,20 @@ APPE-only real-smoke for quick API validation:
 python -m scripts.run_aaai_model_matrix --config config/appe_aaai.yaml --seed 42 --mode real-smoke --models main --skip-baselines --skip-ablation
 ```
 
+Medium-size APPE-only run using the current local dataset:
+
+```powershell
+python -m scripts.run_aaai_model_matrix --config config/appe_aaai.yaml --seed 42 --mode real-medium --models main --skip-baselines --skip-ablation
+```
+
+Complete core baselines for an existing APPE-only run:
+
+```powershell
+python -m scripts.complete_aaai_run --run-dir "C:\Users\30301\Desktop\S-MAPE\outputs\appe_model_matrix\real-medium\seed_42\doubao-seed-2.0-pro\real-medium_seed42_20260604_153342" --baselines core --update-matrix-summary
+```
+
+Use `--baselines all` to run every baseline, or add `--ablation-variants all` to complete the ablation table too.
+
 Recommended paper real-smoke matrix:
 
 ```powershell

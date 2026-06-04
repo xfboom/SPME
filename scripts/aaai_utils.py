@@ -154,23 +154,50 @@ def load_config(path: str | Path, *, seed: int | None = None, mode: str = "full"
         config = apply_smoke_overrides(config, backend="mock")
     elif mode == "real-smoke":
         config = apply_smoke_overrides(config, backend=None)
+    elif mode == "real-medium":
+        config = apply_profile_overrides(config, profile="medium", backend=None, mode_name="real-medium")
     return config
 
 
 def apply_smoke_overrides(config: dict, *, backend: str | None = "mock") -> dict:
+    return apply_profile_overrides(
+        config,
+        profile="smoke",
+        backend=backend,
+        mode_name="smoke" if backend == "mock" else "real-smoke",
+    )
+
+
+def apply_profile_overrides(
+    config: dict,
+    *,
+    profile: str,
+    backend: str | None,
+    mode_name: str,
+) -> dict:
     config = deepcopy(config)
-    smoke = config.get("smoke", {})
+    overrides = config.get(profile, {})
     data = config.setdefault("data", {})
     appe = config.setdefault("appe", {})
     for key in ["calib_size", "evo_clean_size", "guard_size", "test_size"]:
-        if key in smoke:
-            data[key] = smoke[key]
-    for key in ["rounds", "clean_batch_size", "attacks_per_sample", "clean_guard_size", "adv_validation_size"]:
-        if key in smoke:
-            appe[key] = smoke[key]
+        if key in overrides:
+            data[key] = overrides[key]
+    for key in [
+        "rounds",
+        "clean_batch_size",
+        "attacks_per_sample",
+        "clean_guard_size",
+        "adv_validation_size",
+        "candidate_patches_per_round",
+        "fast_eval",
+        "evolution_clean_eval_size",
+        "evolution_seen_eval_size",
+    ]:
+        if key in overrides:
+            appe[key] = overrides[key]
     if backend is not None:
         config.setdefault("model", {})["backend"] = backend
-    config["mode"] = "smoke" if backend == "mock" else "real-smoke"
+    config["mode"] = mode_name
     return config
 
 

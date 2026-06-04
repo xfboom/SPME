@@ -26,7 +26,7 @@ model:
   target_model: null
   temperature: 0.0
   max_output_tokens: 512
-  concurrency: 4
+  concurrency: 8
 
 appe:
   rounds: 5
@@ -70,3 +70,18 @@ smoke:
   attacks_per_sample: 1
   clean_guard_size: 4
   adv_validation_size: 4
+
+medium:
+  calib_size: 20
+  evo_clean_size: 48
+  guard_size: 16
+  test_size: 40
+  rounds: 3
+  clean_batch_size: 8
+  attacks_per_sample: 3
+  clean_guard_size: 8
+  adv_validation_size: 16
+  candidate_patches_per_round: 4
+  fast_eval: true
+  evolution_clean_eval_size: 20
+  evolution_seen_eval_size: 60
