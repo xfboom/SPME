@@ -49,6 +49,8 @@ Prepare the final GSM8K dataset from Hugging Face:
 python -m scripts.prepare_hf_dataset --preset gsm8k
 ```
 
+This preset downloads 1000 train rows and 400 test rows by default, enough for the final APPE split while avoiding Hugging Face Dataset Viewer rate limits. Use `--train-limit 0 --test-limit 0` only when a full local copy is needed.
+
 Final GSM8K main experiment:
 
 ```powershell

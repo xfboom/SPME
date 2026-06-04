@@ -25,8 +25,22 @@ PRESETS = {
         "answer_column": "answer",
         "answer_marker": "####",
         "output_dir": "data/gsm8k",
+        "train_limit": 1000,
+        "test_limit": 400,
     }
 }
+
+
+def _retry_delay(exc: Exception, attempt: int) -> float:
+    if isinstance(exc, urllib.error.HTTPError) and exc.code == 429:
+        retry_after = exc.headers.get("Retry-After")
+        if retry_after:
+            try:
+                return max(5.0, float(retry_after))
+            except ValueError:
+                pass
+        return min(30.0 * (attempt + 1), 120.0)
+    return min(2.0 * (attempt + 1), 8.0)
 
 
 def _request_json(endpoint: str, params: dict[str, Any], *, timeout: int, retries: int) -> dict:
@@ -37,10 +51,12 @@ def _request_json(endpoint: str, params: dict[str, Any], *, timeout: int, retrie
             request = urllib.request.Request(url, headers={"User-Agent": "S-MAPE-final-experiment/1.0"})
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 return json.loads(response.read().decode("utf-8"))
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
             last_error = exc
             if attempt < retries:
-                time.sleep(min(2.0 * (attempt + 1), 8.0))
+                delay = _retry_delay(exc, attempt)
+                print(f"[HF data] request failed ({type(exc).__name__}); retry in {delay:.1f}s", flush=True)
+                time.sleep(delay)
                 continue
     raise RuntimeError(f"Failed to fetch Hugging Face Dataset Viewer endpoint: {url}") from last_error
 
@@ -90,6 +106,7 @@ def _fetch_split(
     page_size: int,
     timeout: int,
     retries: int,
+    request_sleep: float,
     dataset_label: str,
     question_column: str,
     answer_column: str,
@@ -139,6 +156,8 @@ def _fetch_split(
                 rows.append(normalized)
 
         offset += len(page_rows)
+        if request_sleep > 0:
+            time.sleep(request_sleep)
         if total is not None and offset >= int(total):
             break
 
@@ -159,18 +178,22 @@ def prepare_hf_dataset(args: argparse.Namespace) -> None:
     answer_marker = args.answer_marker if args.answer_marker is not None else preset.get("answer_marker")
     output_dir = root_path(args.output_dir or preset.get("output_dir", "data/hf_dataset"))
     dataset_label = args.dataset_label or dataset.replace("/", "_")
+    train_limit = args.train_limit if args.train_limit is not None else int(preset.get("train_limit", 0))
+    test_limit = args.test_limit if args.test_limit is not None else int(preset.get("test_limit", 0))
 
     print(f"[HF data] dataset={dataset} config={config}", flush=True)
     print(f"[HF data] train_split={train_split} test_split={test_split}", flush=True)
+    print(f"[HF data] limits train={train_limit or 'all'} test={test_limit or 'all'}", flush=True)
 
     train_rows, train_total = _fetch_split(
         dataset=dataset,
         config=config,
         split=train_split,
-        limit=args.train_limit,
+        limit=train_limit,
         page_size=args.page_size,
         timeout=args.timeout,
         retries=args.retries,
+        request_sleep=args.request_sleep,
         dataset_label=dataset_label,
         question_column=question_column,
         answer_column=answer_column,
@@ -180,10 +203,11 @@ def prepare_hf_dataset(args: argparse.Namespace) -> None:
         dataset=dataset,
         config=config,
         split=test_split,
-        limit=args.test_limit,
+        limit=test_limit,
         page_size=args.page_size,
         timeout=args.timeout,
         retries=args.retries,
+        request_sleep=args.request_sleep,
         dataset_label=dataset_label,
         question_column=question_column,
         answer_column=answer_column,
@@ -225,11 +249,12 @@ def main() -> None:
     parser.add_argument("--answer-marker", default=None)
     parser.add_argument("--dataset-label", default=None)
     parser.add_argument("--output-dir", default=None)
-    parser.add_argument("--train-limit", type=int, default=0, help="0 means all available rows.")
-    parser.add_argument("--test-limit", type=int, default=0, help="0 means all available rows.")
+    parser.add_argument("--train-limit", type=int, default=None, help="Omit for preset default; 0 means all available rows.")
+    parser.add_argument("--test-limit", type=int, default=None, help="Omit for preset default; 0 means all available rows.")
     parser.add_argument("--page-size", type=int, default=100)
     parser.add_argument("--timeout", type=int, default=60)
-    parser.add_argument("--retries", type=int, default=3)
+    parser.add_argument("--retries", type=int, default=5)
+    parser.add_argument("--request-sleep", type=float, default=0.25)
     args = parser.parse_args()
     if args.page_size < 1 or args.page_size > 100:
         raise ValueError("--page-size must be between 1 and 100 for Dataset Viewer row endpoints.")
