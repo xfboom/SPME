@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -58,6 +59,8 @@ class LLMClient:
         self.api_key = self.config.api_key
         self.model = None
         self.prefer_curl = self.provider == "volc" or os.environ.get("LLM_HTTP_CLIENT", "").lower() == "curl"
+        self.max_retries = int(os.environ.get("LLM_MAX_RETRIES", "8"))
+        self.retry_base_seconds = float(os.environ.get("LLM_RETRY_BASE_SECONDS", "3"))
 
         should_use_direct_http = self.provider in {
             "local",
@@ -111,14 +114,21 @@ class LLMClient:
             "temperature": self.temperature,
             "max_tokens": self.max_output_tokens,
         }
-        data = self._post_json(url, headers, payload, timeout=self.timeout, prefer_curl=self.prefer_curl)
-        choices = data.get("choices", [])
-        if not choices:
+        for attempt in range(self.max_retries + 1):
+            data = self._post_json(url, headers, payload, timeout=self.timeout, prefer_curl=self.prefer_curl)
+            if self._is_rate_limit_payload(data) and attempt < self.max_retries:
+                self._sleep_before_retry(attempt, data)
+                continue
+            choices = data.get("choices", [])
+            if choices:
+                first = choices[0]
+                if "message" in first:
+                    return first["message"].get("content", "")
+                return first.get("text", "")
+            if self._is_rate_limit_payload(data):
+                raise RuntimeError(f"LLM rate limit after retries: {data}")
             raise RuntimeError(f"LLM response has no choices: {data}")
-        first = choices[0]
-        if "message" in first:
-            return first["message"].get("content", "")
-        return first.get("text", "")
+        raise RuntimeError("LLM request retry loop exited unexpectedly.")
 
     def _invoke_ollama(self, message: str) -> str:
         url = f"{self.base_url}/api/chat"
@@ -148,6 +158,38 @@ class LLMClient:
         if self.base_url.endswith(("/v1", "/v3")):
             return f"{self.base_url}/chat/completions"
         return f"{self.base_url}/v1/chat/completions"
+
+    def _sleep_before_retry(self, attempt: int, data: dict | None = None) -> None:
+        error = (data or {}).get("error", {}) if isinstance(data, dict) else {}
+        retry_after = error.get("retry_after") or error.get("retryAfter")
+        if retry_after is not None:
+            try:
+                delay = max(1.0, float(retry_after))
+            except (TypeError, ValueError):
+                delay = self.retry_base_seconds * (attempt + 1)
+        else:
+            delay = min(self.retry_base_seconds * (2 ** attempt), 90.0)
+        print(f"[LLMClient] rate limited; retrying in {delay:.1f}s", flush=True)
+        time.sleep(delay)
+
+    @staticmethod
+    def _is_rate_limit_payload(data: dict) -> bool:
+        if not isinstance(data, dict):
+            return False
+        error = data.get("error")
+        if not isinstance(error, dict):
+            return False
+        text = " ".join(str(error.get(key, "")) for key in ["code", "message", "type"]).lower()
+        return any(
+            marker in text
+            for marker in [
+                "ratelimit",
+                "rate limit",
+                "toomanyrequests",
+                "too many requests",
+                "requests are too frequent",
+            ]
+        )
 
     @staticmethod
     def _post_json(

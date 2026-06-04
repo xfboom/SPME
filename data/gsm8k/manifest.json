@@ -1,0 +1,14 @@
+{
+  "dataset": "openai/gsm8k",
+  "config": "main",
+  "train_split": "train",
+  "test_split": "test",
+  "question_column": "question",
+  "answer_column": "answer",
+  "answer_marker": "####",
+  "train_total_reported": 7473,
+  "test_total_reported": 1319,
+  "train_written": 1000,
+  "test_written": 400,
+  "source": "Hugging Face Dataset Viewer API"
+}
