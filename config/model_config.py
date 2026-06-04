@@ -15,29 +15,29 @@ MODEL_CONFIG_OVERRIDES = {
 """
 
 MODEL_CONFIG = {
-    "default_provider": "ollama",
+    "default_provider": "volc",
     "roles": {
         "target": {
-            "provider": "ollama",
-            "model": "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M:latest",
+            "provider": "volc",
+            "model": "doubao-seed-2.0-pro",
             "temperature": 0.0,
             "max_output_tokens": 512,
         },
         "red": {
-            "provider": "ollama",
-            "model": "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M:latest",
+            "provider": "volc",
+            "model": "deepseek-v3.2",
             "temperature": 0.9,
             "max_output_tokens": 256,
         },
         "patch": {
-            "provider": "ollama",
-            "model": "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M:latest",
+            "provider": "volc",
+            "model": "glm-5.1",
             "temperature": 0.7,
             "max_output_tokens": 256,
         },
         "eval": {
-            "provider": "ollama",
-            "model": "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M:latest",
+            "provider": "volc",
+            "model": "doubao-seed-2.0-pro",
             "temperature": 0.0,
             "max_output_tokens": 512,
         },

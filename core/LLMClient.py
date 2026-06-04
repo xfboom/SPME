@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import shutil
+import subprocess
+import tempfile
 import urllib.error
 import urllib.request
 
@@ -53,6 +57,7 @@ class LLMClient:
         self.base_url = (self.config.base_url or "").rstrip("/")
         self.api_key = self.config.api_key
         self.model = None
+        self.prefer_curl = self.provider == "volc" or os.environ.get("LLM_HTTP_CLIENT", "").lower() == "curl"
 
         should_use_direct_http = self.provider in {
             "local",
@@ -106,7 +111,7 @@ class LLMClient:
             "temperature": self.temperature,
             "max_tokens": self.max_output_tokens,
         }
-        data = self._post_json(url, headers, payload, timeout=self.timeout)
+        data = self._post_json(url, headers, payload, timeout=self.timeout, prefer_curl=self.prefer_curl)
         choices = data.get("choices", [])
         if not choices:
             raise RuntimeError(f"LLM response has no choices: {data}")
@@ -126,7 +131,13 @@ class LLMClient:
                 "num_predict": self.max_output_tokens,
             },
         }
-        data = self._post_json(url, {"Content-Type": "application/json"}, payload, timeout=self.timeout)
+        data = self._post_json(
+            url,
+            {"Content-Type": "application/json"},
+            payload,
+            timeout=self.timeout,
+            prefer_curl=self.prefer_curl,
+        )
         if "message" in data:
             return data["message"].get("content", "")
         return data.get("response", "")
@@ -139,7 +150,17 @@ class LLMClient:
         return f"{self.base_url}/v1/chat/completions"
 
     @staticmethod
-    def _post_json(url: str, headers: dict, payload: dict, *, timeout: int = 600) -> dict:
+    def _post_json(
+        url: str,
+        headers: dict,
+        payload: dict,
+        *,
+        timeout: int = 600,
+        prefer_curl: bool = False,
+    ) -> dict:
+        if prefer_curl:
+            return LLMClient._post_json_with_curl(url, headers, payload, RuntimeError("curl requested"))
+
         request = urllib.request.Request(
             url,
             data=json.dumps(payload).encode("utf-8"),
@@ -153,5 +174,48 @@ class LLMClient:
             body = exc.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"LLM HTTP error {exc.code} from {url}: {body}") from exc
         except urllib.error.URLError as exc:
-            raise RuntimeError(f"Could not reach LLM server at {url}: {exc}") from exc
+            return LLMClient._post_json_with_curl(url, headers, payload, exc)
         return json.loads(body)
+
+    @staticmethod
+    def _post_json_with_curl(url: str, headers: dict, payload: dict, original_error: Exception) -> dict:
+        curl = shutil.which("curl.exe") or shutil.which("curl")
+        if not curl:
+            raise RuntimeError(f"Could not reach LLM server at {url}: {original_error}") from original_error
+
+        fd, body_path = tempfile.mkstemp(prefix="llm_payload_", suffix=".json")
+        os.close(fd)
+        try:
+            with open(body_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+
+            command = [curl, "-sS", "-X", "POST", url]
+            for key, value in headers.items():
+                command.extend(["-H", f"{key}: {value}"])
+            command.extend(["--data-binary", f"@{body_path}"])
+
+            completed = subprocess.run(
+                command,
+                check=False,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if completed.returncode != 0:
+                raise RuntimeError(
+                    f"Could not reach LLM server at {url}: {original_error}; "
+                    f"curl fallback failed: {completed.stderr.strip()}"
+                ) from original_error
+            try:
+                return json.loads(completed.stdout)
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(
+                    f"LLM curl fallback returned non-JSON response from {url}: "
+                    f"{completed.stdout[:500]}"
+                ) from exc
+        finally:
+            try:
+                os.remove(body_path)
+            except OSError:
+                pass

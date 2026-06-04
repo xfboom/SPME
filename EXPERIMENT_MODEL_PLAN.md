@@ -1,0 +1,70 @@
+# APPE Model Experiment Plan
+
+## Main Comparison
+
+Use one target model for all methods in the main table:
+
+- Target/eval model: `doubao-seed-2.0-pro`
+- Provider: `volc`
+- Methods: Base Prompt, CoT Prompt, Long Defensive Prompt, Full Prompt Rewrite, Reflexion Memory, Simplified Prompt Optimizer, APPE
+- Ablations: APPE full, w/o Failure Ontology, w/o Meta-Controller, Single Blue Agent
+
+This is the fair comparison: every baseline and APPE is evaluated on the same target model and same clean/seen/unseen test sets.
+
+## Cross-Model Transfer Table
+
+Run the same experiment across these target models:
+
+- `doubao-seed-2.0-pro`
+- `doubao-seed-2.0-lite`
+- `deepseek-v3.2`
+- `glm-5.1`
+- `kimi-k2.6`
+
+This table shows whether APPE is model-specific or transfers across stronger and cheaper targets.
+
+## Optional Full Model Matrix
+
+The full available target list is:
+
+- `doubao-seed-2.0-pro`
+- `doubao-seed-2.0-lite`
+- `doubao-seed-2.0-code`
+- `doubao-seed-code`
+- `deepseek-v3.2`
+- `glm-5.1`
+- `glm-4.7`
+- `kimi-k2.6`
+- `kimi-k2.5`
+- `minimax-m2.7`
+- `minimax-m2.5`
+
+Treat code-oriented models as supplementary targets unless the benchmark is code-heavy.
+
+## Commands
+
+Main real-smoke:
+
+```powershell
+python -m scripts.run_aaai_model_matrix --config config/appe_aaai.yaml --seed 42 --mode real-smoke --models main
+```
+
+APPE-only real-smoke for quick API validation:
+
+```powershell
+python -m scripts.run_aaai_model_matrix --config config/appe_aaai.yaml --seed 42 --mode real-smoke --models main --skip-baselines --skip-ablation
+```
+
+Recommended paper real-smoke matrix:
+
+```powershell
+python -m scripts.run_aaai_model_matrix --config config/appe_aaai.yaml --seed 42 --mode real-smoke --models paper
+```
+
+Full real-smoke matrix:
+
+```powershell
+python -m scripts.run_aaai_model_matrix --config config/appe_aaai.yaml --seed 42 --mode real-smoke --models all
+```
+
+Full-scale paper run should use `--mode full`, but only after the real-smoke matrix passes.

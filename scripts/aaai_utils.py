@@ -6,6 +6,7 @@ import math
 import random
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from pathlib import Path
 from typing import Any
@@ -623,10 +624,58 @@ def predict_samples(
     total = len(samples)
     label = progress_label or method
     show_progress = bool(config.get("progress", True)) and total > 0
-    iterator = samples
+
+    def process_one(index_and_sample: tuple[int, dict]) -> dict:
+        idx, sample = index_and_sample
+        full_prompt = f"{prompt}\n\nQuestion: {sample['question']}"
+        if backend == "mock":
+            output = mock_model_output(prompt, sample)
+        else:
+            output = client.invoke(full_prompt)
+        parsed = extract_answer(output, str(sample.get("question", "")))
+        return {
+            "sample_id": str(sample.get("sample_id") or sample.get("id")),
+            "original_id": str(sample.get("original_id") or sample.get("sample_id") or sample.get("id")),
+            "attack_type": sample.get("attack_type", "clean"),
+            "method": method,
+            "question": sample.get("question", ""),
+            "gold_answer": str(sample.get("answer", "")),
+            "model_output": output,
+            "parsed_answer": parsed,
+            "is_correct": is_correct_output(
+                output,
+                str(sample.get("answer", "")),
+                str(sample.get("question", "")),
+            ),
+            "_idx": idx,
+        }
+
+    indexed_samples = list(enumerate(samples, start=1))
+    concurrency = int(model_cfg.get("concurrency", 1) or 1)
+    if backend == "mock":
+        concurrency = 1
+
+    if concurrency > 1 and total > 1:
+        with ThreadPoolExecutor(max_workers=concurrency) as executor:
+            iterator = executor.map(process_one, indexed_samples)
+            if show_progress and tqdm is not None:
+                iterator = tqdm(
+                    iterator,
+                    desc=f"[Predict] {label}",
+                    total=total,
+                    unit="sample",
+                    dynamic_ncols=True,
+                    leave=True,
+                )
+            for row in iterator:
+                row.pop("_idx", None)
+                predictions.append(row)
+        return predictions
+
+    iterator = indexed_samples
     if show_progress and tqdm is not None:
         iterator = tqdm(
-            samples,
+            indexed_samples,
             desc=f"[Predict] {label}",
             total=total,
             unit="sample",
@@ -636,30 +685,10 @@ def predict_samples(
     elif show_progress:
         print(f"[Predict] {label}: 0/{total}", flush=True)
 
-    for idx, sample in enumerate(iterator, start=1):
-        full_prompt = f"{prompt}\n\nQuestion: {sample['question']}"
-        if backend == "mock":
-            output = mock_model_output(prompt, sample)
-        else:
-            output = client.invoke(full_prompt)
-        parsed = extract_answer(output, str(sample.get("question", "")))
-        predictions.append(
-            {
-                "sample_id": str(sample.get("sample_id") or sample.get("id")),
-                "original_id": str(sample.get("original_id") or sample.get("sample_id") or sample.get("id")),
-                "attack_type": sample.get("attack_type", "clean"),
-                "method": method,
-                "question": sample.get("question", ""),
-                "gold_answer": str(sample.get("answer", "")),
-                "model_output": output,
-                "parsed_answer": parsed,
-                "is_correct": is_correct_output(
-                    output,
-                    str(sample.get("answer", "")),
-                    str(sample.get("question", "")),
-                ),
-            }
-        )
+    for idx, _sample in iterator:
+        row = process_one((idx, _sample))
+        row.pop("_idx", None)
+        predictions.append(row)
         if show_progress and tqdm is None and (idx == total or idx == 1 or idx % max(1, total // 10) == 0):
             print(f"[Predict] {label}: {idx}/{total}", flush=True)
     return predictions

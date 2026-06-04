@@ -11,6 +11,7 @@ data:
   guard_size: 200
   test_size: 1000
   seed: 42
+  strict_sizes: true
 
 prompt:
   base_prompt_path: "config/prompts/base_math.txt"
@@ -25,6 +26,7 @@ model:
   target_model: null
   temperature: 0.0
   max_output_tokens: 512
+  concurrency: 4
 
 appe:
   rounds: 5
