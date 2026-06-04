@@ -156,6 +156,8 @@ def load_config(path: str | Path, *, seed: int | None = None, mode: str = "full"
         config = apply_smoke_overrides(config, backend=None)
     elif mode == "real-medium":
         config = apply_profile_overrides(config, profile="medium", backend=None, mode_name="real-medium")
+    elif mode == "final":
+        config = apply_profile_overrides(config, profile="final", backend=None, mode_name="final")
     return config
 
 

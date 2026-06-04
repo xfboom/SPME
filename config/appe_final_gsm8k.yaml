@@ -1,0 +1,99 @@
+seed: 42
+progress: true
+
+data:
+  dataset_name: "openai/gsm8k"
+  raw_train_path: "data/gsm8k/train.json"
+  raw_test_path: "data/gsm8k/test.json"
+  split_dir: "data/appe_splits/gsm8k"
+  calib_size: 100
+  evo_clean_size: 600
+  guard_size: 150
+  test_size: 300
+  seed: 42
+  strict_sizes: true
+
+prompt:
+  base_prompt_path: "config/prompts/base_math.txt"
+  cot_prompt_path: "config/prompts/cot_math.txt"
+  long_defensive_prompt_path: "config/prompts/long_defensive_math.txt"
+  max_tokens: 1500
+
+model:
+  backend: "real"
+  role: "eval"
+  provider: null
+  target_model: null
+  temperature: 0.0
+  max_output_tokens: 512
+  concurrency: 8
+
+appe:
+  rounds: 5
+  clean_batch_size: 32
+  attacks_per_sample: 3
+  clean_guard_size: 64
+  adv_validation_size: 64
+  candidate_patches_per_round: 6
+
+attacks:
+  seen:
+    - numeric_distraction
+    - irrelevant_context
+    - format_trap
+  unseen:
+    - logic_inversion
+    - variable_confusion
+    - misleading_intermediate
+
+memory:
+  max_active_patches: 12
+
+controller:
+  adv_gain_threshold: 0.02
+  clean_drop_threshold: 0.01
+  lambda_clean: 1.0
+  mu_token: 0.001
+  nu_redundancy: 0.5
+  rho_conflict: 0.5
+
+outputs:
+  dir: "outputs/appe_aaai_gsm8k"
+
+smoke:
+  calib_size: 10
+  evo_clean_size: 12
+  guard_size: 8
+  test_size: 10
+  rounds: 1
+  clean_batch_size: 2
+  attacks_per_sample: 1
+  clean_guard_size: 4
+  adv_validation_size: 4
+
+medium:
+  calib_size: 20
+  evo_clean_size: 48
+  guard_size: 16
+  test_size: 40
+  rounds: 3
+  clean_batch_size: 8
+  attacks_per_sample: 3
+  clean_guard_size: 8
+  adv_validation_size: 16
+  candidate_patches_per_round: 4
+  fast_eval: true
+  evolution_clean_eval_size: 20
+  evolution_seen_eval_size: 60
+
+final:
+  calib_size: 100
+  evo_clean_size: 600
+  guard_size: 150
+  test_size: 300
+  rounds: 5
+  clean_batch_size: 32
+  attacks_per_sample: 3
+  clean_guard_size: 64
+  adv_validation_size: 64
+  candidate_patches_per_round: 6

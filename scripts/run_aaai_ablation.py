@@ -101,7 +101,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="config/appe_aaai.yaml")
     parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--mode", choices=["full", "smoke", "real-smoke", "real-medium"], default="full")
+    parser.add_argument("--mode", choices=["full", "smoke", "real-smoke", "real-medium", "final"], default="full")
     parser.add_argument("--output-dir", default="outputs/appe_aaai")
     parser.add_argument("--variants", nargs="*", default=None)
     args = parser.parse_args()

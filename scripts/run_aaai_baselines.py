@@ -206,6 +206,9 @@ def run_aaai_baselines(
         print("[Baselines] adding APPE row", flush=True)
         appe_row = {col: appe_metrics.get(col, "") for col in MAIN_COLUMNS}
         appe_row["method"] = "APPE"
+        appe_clean_acc = appe_row.get("clean_acc")
+        if isinstance(appe_clean_acc, (int, float)):
+            appe_row["clean_drop"] = max(0.0, base_metrics["clean_acc"] - float(appe_clean_acc))
         rows.append(appe_row)
 
     order = [
@@ -226,7 +229,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="config/appe_aaai.yaml")
     parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--mode", choices=["full", "smoke", "real-smoke", "real-medium"], default="full")
+    parser.add_argument("--mode", choices=["full", "smoke", "real-smoke", "real-medium", "final"], default="full")
     parser.add_argument("--output-dir", default="outputs/appe_aaai")
     parser.add_argument("--methods", nargs="*", default=None)
     args = parser.parse_args()

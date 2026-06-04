@@ -100,7 +100,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Run AAAI APPE experiments across target models.")
     parser.add_argument("--config", default="config/appe_aaai.yaml")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--mode", choices=["full", "smoke", "real-smoke", "real-medium"], default="real-smoke")
+    parser.add_argument("--mode", choices=["full", "smoke", "real-smoke", "real-medium", "final"], default="real-smoke")
     parser.add_argument(
         "--models",
         nargs="+",

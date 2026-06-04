@@ -65,7 +65,7 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", default="config/appe_aaai.yaml")
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--mode", choices=["full", "smoke", "real-smoke", "real-medium"], default="full")
+    parser.add_argument("--mode", choices=["full", "smoke", "real-smoke", "real-medium", "final"], default="full")
     parser.add_argument("--output-dir", default=None)
     parser.add_argument("--skip-baselines", action="store_true")
     parser.add_argument("--skip-ablation", action="store_true")

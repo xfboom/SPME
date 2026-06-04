@@ -43,6 +43,26 @@ Treat code-oriented models as supplementary targets unless the benchmark is code
 
 ## Commands
 
+Prepare the final GSM8K dataset from Hugging Face:
+
+```powershell
+python -m scripts.prepare_hf_dataset --preset gsm8k
+```
+
+Final GSM8K main experiment:
+
+```powershell
+python -m scripts.run_aaai_model_matrix --config config/appe_final_gsm8k.yaml --seed 42 --mode final --models main
+```
+
+The final GSM8K profile uses `test_size=300`, which gives 300 clean, 900 seen-adversarial, and 900 unseen-adversarial examples per method.
+
+Final GSM8K paper model matrix:
+
+```powershell
+python -m scripts.run_aaai_model_matrix --config config/appe_final_gsm8k.yaml --seed 42 --mode final --models paper
+```
+
 Main real-smoke:
 
 ```powershell
@@ -81,4 +101,4 @@ Full real-smoke matrix:
 python -m scripts.run_aaai_model_matrix --config config/appe_aaai.yaml --seed 42 --mode real-smoke --models all
 ```
 
-Full-scale paper run should use `--mode full`, but only after the real-smoke matrix passes.
+Full-scale GSM8K paper runs should use `config/appe_final_gsm8k.yaml` with `--mode final`.
