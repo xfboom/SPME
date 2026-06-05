@@ -26,7 +26,7 @@ model:
   target_model: null
   temperature: 0.0
   max_output_tokens: 512
-  concurrency: 8
+  concurrency: 4
 
 appe:
   rounds: 5

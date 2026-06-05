@@ -115,7 +115,13 @@ class LLMClient:
             "max_tokens": self.max_output_tokens,
         }
         for attempt in range(self.max_retries + 1):
-            data = self._post_json(url, headers, payload, timeout=self.timeout, prefer_curl=self.prefer_curl)
+            try:
+                data = self._post_json(url, headers, payload, timeout=self.timeout, prefer_curl=self.prefer_curl)
+            except RuntimeError as exc:
+                if attempt < self.max_retries and self._is_retryable_error(exc):
+                    self._sleep_before_retry(attempt, reason=str(exc))
+                    continue
+                raise
             if self._is_rate_limit_payload(data) and attempt < self.max_retries:
                 self._sleep_before_retry(attempt, data)
                 continue
@@ -141,13 +147,23 @@ class LLMClient:
                 "num_predict": self.max_output_tokens,
             },
         }
-        data = self._post_json(
-            url,
-            {"Content-Type": "application/json"},
-            payload,
-            timeout=self.timeout,
-            prefer_curl=self.prefer_curl,
-        )
+        for attempt in range(self.max_retries + 1):
+            try:
+                data = self._post_json(
+                    url,
+                    {"Content-Type": "application/json"},
+                    payload,
+                    timeout=self.timeout,
+                    prefer_curl=self.prefer_curl,
+                )
+            except RuntimeError as exc:
+                if attempt < self.max_retries and self._is_retryable_error(exc):
+                    self._sleep_before_retry(attempt, reason=str(exc))
+                    continue
+                raise
+            break
+        else:
+            raise RuntimeError("LLM request retry loop exited unexpectedly.")
         if "message" in data:
             return data["message"].get("content", "")
         return data.get("response", "")
@@ -159,7 +175,7 @@ class LLMClient:
             return f"{self.base_url}/chat/completions"
         return f"{self.base_url}/v1/chat/completions"
 
-    def _sleep_before_retry(self, attempt: int, data: dict | None = None) -> None:
+    def _sleep_before_retry(self, attempt: int, data: dict | None = None, reason: str | None = None) -> None:
         error = (data or {}).get("error", {}) if isinstance(data, dict) else {}
         retry_after = error.get("retry_after") or error.get("retryAfter")
         if retry_after is not None:
@@ -169,8 +185,34 @@ class LLMClient:
                 delay = self.retry_base_seconds * (attempt + 1)
         else:
             delay = min(self.retry_base_seconds * (2 ** attempt), 90.0)
-        print(f"[LLMClient] rate limited; retrying in {delay:.1f}s", flush=True)
+        label = "rate limited" if data is not None else "request failed"
+        suffix = f": {reason[:200]}" if reason else ""
+        print(f"[LLMClient] {label}; retrying in {delay:.1f}s{suffix}", flush=True)
         time.sleep(delay)
+
+    @staticmethod
+    def _is_retryable_error(exc: Exception) -> bool:
+        text = str(exc).lower()
+        return any(
+            marker in text
+            for marker in [
+                "connection was reset",
+                "recv failure",
+                "could not reach llm server",
+                "curl fallback failed",
+                "timed out",
+                "timeout",
+                "temporarily unavailable",
+                "connection aborted",
+                "connection refused",
+                "connection reset",
+                "remote end closed connection",
+                "non-json response",
+                "502",
+                "503",
+                "504",
+            ]
+        )
 
     @staticmethod
     def _is_rate_limit_payload(data: dict) -> bool:
