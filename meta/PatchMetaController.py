@@ -15,6 +15,11 @@ class PatchEvalResult:
     new_clean_acc: float | None = None
     adv_gain: float = 0.0
     clean_drop: float = 0.0
+    adv_improvements: int = 0
+    adv_regressions: int = 0
+    clean_improvements: int = 0
+    clean_regressions: int = 0
+    adv_directional_p_value: float = 1.0
 
 
 class PatchMetaController:
@@ -41,6 +46,8 @@ class PatchMetaController:
         gamma_interpretability: float = 0.05,
         accept_score_threshold: float = 0.0,
         token_budget_unit: int = 80,
+        min_adv_net_improvements: int = 0,
+        max_adv_directional_p_value: float = 1.0,
     ):
         self.adv_gain_threshold = adv_gain_threshold
         self.clean_drop_threshold = clean_drop_threshold
@@ -55,6 +62,8 @@ class PatchMetaController:
         self.gamma_interpretability = gamma_interpretability
         self.accept_score_threshold = accept_score_threshold
         self.token_budget_unit = max(1, token_budget_unit)
+        self.min_adv_net_improvements = max(0, int(min_adv_net_improvements))
+        self.max_adv_directional_p_value = float(max_adv_directional_p_value)
 
     def score(self, patch, eval_result: PatchEvalResult) -> float:
         token_cost = getattr(patch, "token_cost", 0) or 0
@@ -73,6 +82,13 @@ class PatchMetaController:
 
     def decide(self, patch, eval_result: PatchEvalResult) -> PatchDecision:
         if eval_result.clean_drop > self.clean_drop_threshold:
+            return "reject"
+
+        net_improvements = eval_result.adv_improvements - eval_result.adv_regressions
+        if net_improvements < self.min_adv_net_improvements:
+            return "reject"
+
+        if eval_result.adv_directional_p_value > self.max_adv_directional_p_value:
             return "reject"
 
         if getattr(patch, "conflict_score", 0.0) > self.max_conflict_score:

@@ -1,0 +1,39 @@
+{
+  "table": 1,
+  "dataset": "bbh_reasoning",
+  "train_written": 987,
+  "test_written": 200,
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/suzgunmirac/BIG-Bench-Hard/main/bbh/boolean_expressions.json",
+      "source_split": "test",
+      "available": 250,
+      "written": 250
+    },
+    {
+      "url": "https://raw.githubusercontent.com/suzgunmirac/BIG-Bench-Hard/main/bbh/causal_judgement.json",
+      "source_split": "test",
+      "available": 187,
+      "written": 187
+    },
+    {
+      "url": "https://raw.githubusercontent.com/suzgunmirac/BIG-Bench-Hard/main/bbh/logical_deduction_three_objects.json",
+      "source_split": "test",
+      "available": 250,
+      "written": 250
+    },
+    {
+      "url": "https://raw.githubusercontent.com/suzgunmirac/BIG-Bench-Hard/main/bbh/logical_deduction_five_objects.json",
+      "source_split": "test",
+      "available": 250,
+      "written": 250
+    },
+    {
+      "url": "https://raw.githubusercontent.com/suzgunmirac/BIG-Bench-Hard/main/bbh/logical_deduction_seven_objects.json",
+      "source_split": "test",
+      "available": 250,
+      "written": 250
+    }
+  ],
+  "notes": "GSM8K preserves its source train/test split. BBH and AGIEval LSAT-AR each have a single public evaluation pool, so they are deterministically shuffled with seed 2024 and partitioned before APPE creates its seed-specific internal splits."
+}

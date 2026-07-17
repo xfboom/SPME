@@ -1,0 +1,117 @@
+seed: 42
+progress: true
+
+data:
+  dataset_name: "table1"
+  raw_train_path: "data/table1/gsm8k/train.json"
+  raw_test_path: "data/table1/gsm8k/test.json"
+  split_dir: "outputs/table1/splits"
+  calib_size: 100
+  evo_clean_size: 650
+  guard_size: 150
+  test_size: 200
+  seed: 42
+  strict_sizes: true
+
+prompt:
+  base_prompt_path: "config/prompts/base_math.txt"
+  cot_prompt_path: "config/prompts/cot_math.txt"
+  long_defensive_prompt_path: "config/prompts/long_defensive_math.txt"
+  max_tokens: 1500
+
+model:
+  backend: "real"
+  role: "eval"
+  provider: "volc"
+  target_model: "deepseek-v4"
+  temperature: 0.0
+  max_output_tokens: 2048
+  concurrency: 4
+
+appe:
+  rounds: 5
+  clean_batch_size: 32
+  attacks_per_sample: 3
+  clean_guard_size: 64
+  adv_validation_size: 64
+  candidate_patches_per_round: 6
+  enable_round_rollback: true
+  rollback_clean_drop: 0.05
+  rollback_seen_drop: 0.05
+
+attacks:
+  seen:
+    - numeric_distraction
+    - irrelevant_context
+    - format_trap
+  unseen:
+    - logic_inversion
+    - variable_confusion
+    - misleading_intermediate
+
+memory:
+  max_active_patches: 12
+
+controller:
+  adv_gain_threshold: 0.02
+  clean_drop_threshold: 0.01
+  lambda_clean: 1.0
+  mu_token: 0.001
+  nu_redundancy: 0.5
+  rho_conflict: 0.5
+  # On a 64-example validation batch, require a clear paired improvement
+  # instead of accepting a four-or-five-answer fluctuation.
+  min_adv_net_improvements: 6
+  max_adv_directional_p_value: 0.05
+
+smoke:
+  calib_size: 4
+  evo_clean_size: 8
+  guard_size: 4
+  test_size: 4
+  rounds: 1
+  clean_batch_size: 2
+  attacks_per_sample: 1
+  clean_guard_size: 4
+  adv_validation_size: 4
+  candidate_patches_per_round: 2
+
+medium:
+  calib_size: 20
+  evo_clean_size: 48
+  guard_size: 16
+  test_size: 40
+  rounds: 3
+  clean_batch_size: 8
+  attacks_per_sample: 3
+  clean_guard_size: 8
+  adv_validation_size: 16
+  candidate_patches_per_round: 4
+  fast_eval: true
+  evolution_clean_eval_size: 20
+  evolution_seen_eval_size: 60
+
+final:
+  rounds: 5
+  clean_batch_size: 32
+  attacks_per_sample: 3
+  clean_guard_size: 64
+  adv_validation_size: 64
+  candidate_patches_per_round: 6
+
+table1_sizes:
+  gsm8k:
+    calib_size: 100
+    evo_clean_size: 650
+    guard_size: 150
+    test_size: 200
+  bbh_reasoning:
+    calib_size: 80
+    evo_clean_size: 600
+    guard_size: 120
+    test_size: 200
+  lsat_ar:
+    calib_size: 20
+    evo_clean_size: 120
+    guard_size: 30
+    test_size: 60

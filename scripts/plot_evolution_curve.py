@@ -14,6 +14,11 @@ def plot_evolution_curve(output_dir: str | Path) -> None:
         print(f"[Plot] Missing {curve_path}; skipping plot.")
         return
     try:
+        import matplotlib
+
+        # Force a non-interactive backend so worker-thread evaluation never
+        # leaves Tk objects to be finalized outside the Tk main thread.
+        matplotlib.use("Agg", force=True)
         import matplotlib.pyplot as plt
     except ModuleNotFoundError:
         print("[Plot] matplotlib is not installed; evolution_curve.png was not generated.")

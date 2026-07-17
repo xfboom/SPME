@@ -1,0 +1,21 @@
+{
+  "table": 1,
+  "dataset": "gsm8k",
+  "train_written": 7473,
+  "test_written": 1319,
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/openai/grade-school-math/master/grade_school_math/data/train.jsonl",
+      "source_split": "train",
+      "available": 7473,
+      "written": 7473
+    },
+    {
+      "url": "https://raw.githubusercontent.com/openai/grade-school-math/master/grade_school_math/data/test.jsonl",
+      "source_split": "test",
+      "available": 1319,
+      "written": 1319
+    }
+  ],
+  "notes": "GSM8K preserves its source train/test split. BBH and AGIEval LSAT-AR each have a single public evaluation pool, so they are deterministically shuffled with seed 2024 and partitioned before APPE creates its seed-specific internal splits."
+}

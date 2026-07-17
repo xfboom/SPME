@@ -19,33 +19,34 @@ MODEL_CONFIG = {
     "roles": {
         "target": {
             "provider": "volc",
-            "model": "doubao-seed-2.0-pro",
+            "model": "deepseek-v4-pro",
             "temperature": 0.0,
-            "max_output_tokens": 512,
+            "max_output_tokens": 2048,
         },
         "red": {
             "provider": "volc",
-            "model": "deepseek-v3.2",
+            "model": "deepseek-v4-pro",
             "temperature": 0.9,
-            "max_output_tokens": 256,
+            "max_output_tokens": 2048,
         },
         "patch": {
             "provider": "volc",
-            "model": "glm-5.1",
+            "model": "deepseek-v4-pro",
             "temperature": 0.7,
-            "max_output_tokens": 256,
+            "max_output_tokens": 2048,
         },
         "eval": {
             "provider": "volc",
-            "model": "doubao-seed-2.0-pro",
+            "model": "deepseek-v4-pro",
             "temperature": 0.0,
-            "max_output_tokens": 512,
+            "max_output_tokens": 2048,
         },
     },
     "providers": {
         "volc": {
             "api_key": "",
             "base_url": "https://ark.cn-beijing.volces.com/api/coding/v3",
+            "api_format": "responses",
         },
         "openai": {
             "api_key": "",

@@ -126,6 +126,14 @@ class BlueCommittee:
                 )
                 scope = "failure_type"
 
+            # Use a condition visible in the input. Internal ontology labels
+            # such as ``Format_Trap`` never occur in the attacked question.
+            node_info = ontology.get(failure_node) or ontology.get("Unknown_Vulnerability", {})
+            semantic_trigger = node_info.get(
+                "attack_style",
+                "The input contains an instruction or claim that conflicts with the original task.",
+            )
+
             if rule in current_rules:
                 continue
 
@@ -133,7 +141,7 @@ class BlueCommittee:
                 {
                     "failure_type": failure_node,
                     "attack_type": diagnosis.get("failure", {}).get("attack_type", failure_node),
-                    "trigger_condition": diagnosis.get("vulnerable_segment", "similar adversarial trigger appears"),
+                    "trigger_condition": semantic_trigger,
                     "defense_rule": rule,
                     "scope": scope,
                     "rationale": diagnosis.get("repair_direction", ""),

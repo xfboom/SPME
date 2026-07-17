@@ -685,11 +685,11 @@ def predict_samples(
 
     def process_one(index_and_sample: tuple[int, dict]) -> dict:
         idx, sample = index_and_sample
-        full_prompt = f"{prompt}\n\nQuestion: {sample['question']}"
+        user_message = f"Question: {sample['question']}"
         if backend == "mock":
             output = mock_model_output(prompt, sample)
         else:
-            output = client.invoke(full_prompt)
+            output = client.invoke(user_message, system_message=prompt)
         parsed = extract_answer(output, str(sample.get("question", "")))
         return {
             "sample_id": str(sample.get("sample_id") or sample.get("id")),

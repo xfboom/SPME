@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import argparse
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -182,14 +183,19 @@ def run_aaai_baselines(
     methods_to_run = build_methods(config, include_methods=methods)
 
     base_prompt = load_prompt(config.get("prompt", {}).get("base_prompt_path", "config/prompts/base_math.txt"))
-    base_metrics, _ = evaluate_prompt(
-        prompt=base_prompt,
-        method="Base Prompt",
-        config=config,
-        clean_samples=eval_sets["clean"],
-        seen_adv_samples=eval_sets["seen_adv"],
-        unseen_adv_samples=eval_sets["unseen_adv"],
-    )
+    cached_base_path = out_dir / "base_prompt_metrics.json"
+    if cached_base_path.exists():
+        base_metrics = json.loads(cached_base_path.read_text(encoding="utf-8-sig"))
+        print(f"[Baselines] reuse {cached_base_path}", flush=True)
+    else:
+        base_metrics, _ = evaluate_prompt(
+            prompt=base_prompt,
+            method="Base Prompt",
+            config=config,
+            clean_samples=eval_sets["clean"],
+            seen_adv_samples=eval_sets["seen_adv"],
+            unseen_adv_samples=eval_sets["unseen_adv"],
+        )
     rows = []
     for idx, method in enumerate(methods_to_run, start=1):
         print(f"[Baselines] {idx}/{len(methods_to_run)} fitting/evaluating {method.name}", flush=True)

@@ -1,0 +1,15 @@
+{
+  "table": 1,
+  "dataset": "lsat_ar",
+  "train_written": 170,
+  "test_written": 60,
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/ruixiangcui/AGIEval/main/data/v1/lsat-ar.jsonl",
+      "source_split": "single",
+      "available": 230,
+      "written": 230
+    }
+  ],
+  "notes": "GSM8K preserves its source train/test split. BBH and AGIEval LSAT-AR each have a single public evaluation pool, so they are deterministically shuffled with seed 2024 and partitioned before APPE creates its seed-specific internal splits."
+}

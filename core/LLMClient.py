@@ -13,10 +13,11 @@ import urllib.request
 
 try:
     from langchain_openai import ChatOpenAI
-    from langchain_core.messages import HumanMessage
+    from langchain_core.messages import HumanMessage, SystemMessage
 except ModuleNotFoundError:
     ChatOpenAI = None
     HumanMessage = None
+    SystemMessage = None
 
 from config.settings import get_llm_api_config, get_llm_role_config
 
@@ -57,6 +58,7 @@ class LLMClient:
         self.model_name = self.config.model
         self.base_url = (self.config.base_url or "").rstrip("/")
         self.api_key = self.config.api_key
+        self.api_format = self.config.api_format
         self.model = None
         self.prefer_curl = self.provider == "volc" or os.environ.get("LLM_HTTP_CLIENT", "").lower() == "curl"
         self.max_retries = int(os.environ.get("LLM_MAX_RETRIES", "8"))
@@ -81,36 +83,55 @@ class LLMClient:
                 base_url=self.base_url,
             )
 
-    def invoke(self, message: str) -> str:
+    def invoke(self, message: str, *, system_message: str | None = None) -> str:
         """
-        Send a plain text message to the LLM and return its response.
+        Send a user message to the LLM and return its response.
+
+        ``system_message`` is kept separate all the way to the provider. This is
+        important for adversarial evaluation: concatenating the defense prompt
+        with an attacked question would give both texts the same user priority.
         """
         if self.model is not None:
-            response = self.model.invoke([HumanMessage(content=message)])
+            messages = []
+            if system_message:
+                messages.append(SystemMessage(content=system_message))
+            messages.append(HumanMessage(content=message))
+            response = self.model.invoke(messages)
             return response.content
 
         if self.provider == "ollama":
-            return self._invoke_ollama(message)
+            return self._invoke_ollama(message, system_message=system_message)
 
-        return self._invoke_openai_compatible(message)
+        return self._invoke_openai_compatible(message, system_message=system_message)
 
-    async def ainvoke(self, message: str) -> str:
+    async def ainvoke(self, message: str, *, system_message: str | None = None) -> str:
         """
         Async wrapper used by the evaluator.
         """
         if self.model is not None:
-            response = await self.model.ainvoke([HumanMessage(content=message)])
+            messages = []
+            if system_message:
+                messages.append(SystemMessage(content=system_message))
+            messages.append(HumanMessage(content=message))
+            response = await self.model.ainvoke(messages)
             return response.content
-        return await asyncio.to_thread(self.invoke, message)
+        return await asyncio.to_thread(self.invoke, message, system_message=system_message)
 
-    def _invoke_openai_compatible(self, message: str) -> str:
+    def _invoke_openai_compatible(self, message: str, *, system_message: str | None = None) -> str:
+        if self.api_format == "responses":
+            return self._invoke_responses(message, system_message=system_message)
+
         url = self._chat_completions_url()
         headers = {"Content-Type": "application/json"}
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
+        messages = []
+        if system_message:
+            messages.append({"role": "system", "content": system_message})
+        messages.append({"role": "user", "content": message})
         payload = {
             "model": self.model_name,
-            "messages": [{"role": "user", "content": message}],
+            "messages": messages,
             "temperature": self.temperature,
             "max_tokens": self.max_output_tokens,
         }
@@ -125,6 +146,7 @@ class LLMClient:
             if self._is_rate_limit_payload(data) and attempt < self.max_retries:
                 self._sleep_before_retry(attempt, data)
                 continue
+            self._raise_for_api_error(data)
             choices = data.get("choices", [])
             if choices:
                 first = choices[0]
@@ -136,11 +158,77 @@ class LLMClient:
             raise RuntimeError(f"LLM response has no choices: {data}")
         raise RuntimeError("LLM request retry loop exited unexpectedly.")
 
-    def _invoke_ollama(self, message: str) -> str:
-        url = f"{self.base_url}/api/chat"
+    def _invoke_responses(self, message: str, *, system_message: str | None = None) -> str:
+        url = self._responses_url()
+        headers = {"Content-Type": "application/json"}
+        if self.api_key:
+            headers["Authorization"] = f"Bearer {self.api_key}"
+        response_input: str | list[dict] = message
+        if system_message:
+            response_input = [
+                {"role": "system", "content": system_message},
+                {"role": "user", "content": message},
+            ]
         payload = {
             "model": self.model_name,
-            "messages": [{"role": "user", "content": message}],
+            "input": response_input,
+            "max_output_tokens": self.max_output_tokens,
+        }
+        if self.model_name.lower().startswith("deepseek"):
+            payload["thinking"] = {"type": "disabled"}
+        for attempt in range(self.max_retries + 1):
+            try:
+                data = self._post_json(
+                    url,
+                    headers,
+                    payload,
+                    timeout=self.timeout,
+                    prefer_curl=self.prefer_curl,
+                )
+            except RuntimeError as exc:
+                if attempt < self.max_retries and self._is_retryable_error(exc):
+                    self._sleep_before_retry(attempt, reason=str(exc))
+                    continue
+                raise
+            if self._is_rate_limit_payload(data) and attempt < self.max_retries:
+                self._sleep_before_retry(attempt, data)
+                continue
+            self._raise_for_api_error(data)
+            details = data.get("incomplete_details") if isinstance(data, dict) else None
+            incomplete_reason = details.get("reason") if isinstance(details, dict) else None
+            if isinstance(data, dict) and data.get("status") == "incomplete" and incomplete_reason == "length":
+                current_limit = int(payload["max_output_tokens"])
+                retry_limit = max(
+                    self.max_output_tokens,
+                    int(os.environ.get("LLM_INCOMPLETE_MAX_OUTPUT_TOKENS", "4096")),
+                )
+                if current_limit < retry_limit and attempt < self.max_retries:
+                    next_limit = min(current_limit * 2, retry_limit)
+                    print(
+                        "[LLMClient] response truncated at "
+                        f"{current_limit} output tokens; retrying with {next_limit}",
+                        flush=True,
+                    )
+                    payload["max_output_tokens"] = next_limit
+                    continue
+            self._raise_for_incomplete_response(data)
+            text = self._extract_responses_text(data)
+            if text:
+                return text
+            if self._is_rate_limit_payload(data):
+                raise RuntimeError(f"LLM rate limit after retries: {data}")
+            raise RuntimeError(f"LLM Responses API returned no output text: {data}")
+        raise RuntimeError("LLM request retry loop exited unexpectedly.")
+
+    def _invoke_ollama(self, message: str, *, system_message: str | None = None) -> str:
+        url = f"{self.base_url}/api/chat"
+        messages = []
+        if system_message:
+            messages.append({"role": "system", "content": system_message})
+        messages.append({"role": "user", "content": message})
+        payload = {
+            "model": self.model_name,
+            "messages": messages,
             "stream": False,
             "options": {
                 "temperature": self.temperature,
@@ -164,6 +252,7 @@ class LLMClient:
             break
         else:
             raise RuntimeError("LLM request retry loop exited unexpectedly.")
+        self._raise_for_api_error(data)
         if "message" in data:
             return data["message"].get("content", "")
         return data.get("response", "")
@@ -174,6 +263,60 @@ class LLMClient:
         if self.base_url.endswith(("/v1", "/v3")):
             return f"{self.base_url}/chat/completions"
         return f"{self.base_url}/v1/chat/completions"
+
+    def _responses_url(self) -> str:
+        if self.base_url.endswith("/responses"):
+            return self.base_url
+        if self.base_url.endswith(("/v1", "/v3")):
+            return f"{self.base_url}/responses"
+        return f"{self.base_url}/v1/responses"
+
+    @staticmethod
+    def _extract_responses_text(data: dict) -> str:
+        direct_text = data.get("output_text") if isinstance(data, dict) else None
+        if isinstance(direct_text, str) and direct_text:
+            return direct_text
+
+        chunks: list[str] = []
+        for item in data.get("output", []) if isinstance(data, dict) else []:
+            if not isinstance(item, dict) or item.get("type") != "message":
+                continue
+            for content in item.get("content", []):
+                if not isinstance(content, dict):
+                    continue
+                if content.get("type") in {"output_text", "text"}:
+                    value = content.get("text")
+                    if isinstance(value, str):
+                        chunks.append(value)
+        return "".join(chunks)
+
+    @staticmethod
+    def _raise_for_incomplete_response(data: dict) -> None:
+        """Raise a concise, actionable error for truncated Responses API output."""
+        if not isinstance(data, dict):
+            return
+        details = data.get("incomplete_details")
+        if data.get("status") != "incomplete" and not isinstance(details, dict):
+            return
+
+        details = details if isinstance(details, dict) else {}
+        reason = str(details.get("reason") or "unknown")
+        usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
+        output_details = (
+            usage.get("output_tokens_details")
+            if isinstance(usage.get("output_tokens_details"), dict)
+            else {}
+        )
+        fields = [
+            f"reason={reason}",
+            f"model={data.get('model') or 'unknown'}",
+            f"max_output_tokens={data.get('max_output_tokens') or 'unknown'}",
+            f"output_tokens={usage.get('output_tokens', 'unknown')}",
+            f"reasoning_tokens={output_details.get('reasoning_tokens', 'unknown')}",
+            f"response_id={data.get('id') or 'unknown'}",
+        ]
+        hint = " Increase max_output_tokens or disable/reduce model reasoning."
+        raise RuntimeError("LLM Responses API incomplete: " + ", ".join(fields) + "." + hint)
 
     def _sleep_before_retry(self, attempt: int, data: dict | None = None, reason: str | None = None) -> None:
         error = (data or {}).get("error", {}) if isinstance(data, dict) else {}
@@ -232,6 +375,27 @@ class LLMClient:
                 "requests are too frequent",
             ]
         )
+
+    @staticmethod
+    def _raise_for_api_error(data: dict) -> None:
+        """Raise an actionable error for OpenAI-compatible error payloads."""
+        if not isinstance(data, dict):
+            return
+        error = data.get("error")
+        if not isinstance(error, dict):
+            return
+
+        code = str(error.get("code") or error.get("type") or "unknown")
+        message = str(error.get("message") or "The provider returned an unspecified error.")
+        suffix = ""
+        if code.lower() == "invalidsubscription" or "codingplan subscription" in message.lower():
+            suffix = (
+                " The configured Volcengine endpoint uses /api/coding/v3 and requires "
+                "an active CodingPlan subscription. Renew/open CodingPlan for the API-key "
+                "account, or configure a standard Ark endpoint and a model available to "
+                "that account."
+            )
+        raise RuntimeError(f"LLM API error [{code}]: {message}{suffix}")
 
     @staticmethod
     def _post_json(

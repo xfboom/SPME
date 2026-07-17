@@ -86,6 +86,7 @@ class LLMApiConfig:
     api_key: str | None
     base_url: str
     model: str
+    api_format: str
 
 
 @dataclass(frozen=True)
@@ -126,9 +127,13 @@ def _load_project_model_config() -> dict[str, Any]:
 def _provider_env_fallback(provider: str) -> dict[str, str | None]:
     if provider == "volc":
         return {
-            "api_key": os.environ.get("VOLC_API_KEY"),
+            # ARK_API_KEY is the name used by Volcengine's Responses API examples.
+            # Prefer it so an explicitly exported current key is not shadowed by
+            # a stale legacy VOLC_API_KEY loaded from .env.
+            "api_key": os.environ.get("ARK_API_KEY") or os.environ.get("VOLC_API_KEY"),
             "base_url": os.environ.get("VOLC_BASE_URL", "https://ark.cn-beijing.volces.com/api/v3"),
             "model": os.environ.get("VOLC_MODEL"),
+            "api_format": os.environ.get("VOLC_API_FORMAT", "chat_completions"),
         }
     if provider in {"local", "openai_compatible", "vllm", "lmstudio"}:
         return {
@@ -184,6 +189,11 @@ def get_llm_api_config(
     api_key = api_key if api_key is not None else env_fallback.get("api_key")
 
     base_url = provider_cfg.get("base_url") or env_fallback.get("base_url") or ""
+    api_format = (
+        provider_cfg.get("api_format")
+        or env_fallback.get("api_format")
+        or "chat_completions"
+    ).lower()
     model = (
         model_override
         or role_cfg.get("model")
@@ -197,6 +207,7 @@ def get_llm_api_config(
         api_key=api_key,
         base_url=base_url,
         model=model,
+        api_format=api_format,
     )
 
 
