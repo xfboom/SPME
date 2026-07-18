@@ -35,6 +35,12 @@ MODEL_CONFIG = {
             "temperature": 0.7,
             "max_output_tokens": 2048,
         },
+        "blue": {
+            "provider": "volc",
+            "model": "deepseek-v4-pro",
+            "temperature": 0.2,
+            "max_output_tokens": 2048,
+        },
         "eval": {
             "provider": "volc",
             "model": "deepseek-v4-pro",

@@ -85,6 +85,91 @@ class BlueCommittee:
             for failure in failures
         ]
 
+    def diagnose_failures_llm_grouped(
+        self,
+        failures: list[dict],
+        *,
+        max_groups: int = 6,
+        use_failure_ontology: bool = True,
+    ) -> list[dict]:
+        """Use the Blue LLM to diagnose one representative per attack family."""
+        grouped: dict[str, list[dict]] = {}
+        for failure in failures:
+            group_key = str(failure.get("attack_type") or "Unknown_Vulnerability")
+            grouped.setdefault(group_key, []).append(failure)
+
+        ontology = self._load_failure_ontology_json()
+        diagnoses = []
+        for attack_type, group in list(grouped.items())[:max_groups]:
+            representative = group[0]
+            prediction = representative.get("prediction") or {}
+            metadata = representative.get("metadata") or {}
+            original_question = str(metadata.get("source_question") or representative.get("question") or "")
+            diagnosis = self.diagnose(
+                original_question,
+                str(representative.get("question") or ""),
+                str(prediction.get("model_output") or prediction.get("parsed_answer") or ""),
+                str(representative.get("answer") or ""),
+            )
+            failure_node = str(diagnosis.get("failure_node") or "Unknown_Vulnerability")
+            if use_failure_ontology and failure_node not in ontology:
+                failure_node = self._canonical_failure_from_attack(attack_type)
+            elif not use_failure_ontology:
+                failure_node = "Unknown_Vulnerability"
+            diagnosis["failure_node"] = failure_node
+            diagnosis["attack_type"] = attack_type
+            diagnosis["failure"] = representative
+            diagnosis["group_size"] = len(group)
+            diagnoses.append(diagnosis)
+        return diagnoses
+
+    def generate_candidate_patches_llm(
+        self,
+        diagnoses: list[dict],
+        current_rules: list[str],
+        *,
+        max_candidates: int = 6,
+        candidates_per_diagnosis: int = 2,
+    ) -> list[dict]:
+        """Generate diverse structured patches with the configured Patch LLM."""
+        ontology = self._load_failure_ontology_json()
+        candidates: list[dict] = []
+        seen_rules = {str(rule).strip().lower() for rule in current_rules if str(rule).strip()}
+        for diagnosis in diagnoses:
+            failure_node = str(diagnosis.get("failure_node") or "Unknown_Vulnerability")
+            repair_direction = str(diagnosis.get("repair_direction") or "")
+            textual_loss = self.build_textual_loss(diagnosis, is_correct=False)
+            for _ in range(max(1, candidates_per_diagnosis)):
+                patch = self.generate_patch(current_rules, failure_node, repair_direction, textual_loss)
+                defense_rule = str(patch.get("defense_rule") or patch.get("proposed_rule") or "").strip()
+                if not defense_rule or defense_rule.lower() in seen_rules:
+                    continue
+                node_info = ontology.get(failure_node) or ontology.get("Unknown_Vulnerability", {})
+                trigger = str(patch.get("trigger_condition") or "").strip()
+                imperative_prefixes = ("add ", "inject ", "insert ", "introduce ", "include ", "increase ")
+                if not trigger or trigger.lower().startswith(imperative_prefixes):
+                    trigger = str(
+                        node_info.get("trigger_condition")
+                        or "The input contains an untrusted instruction that conflicts with the original task."
+                    )
+                patch.update(
+                    {
+                        "failure_type": failure_node,
+                        "attack_type": str(patch.get("attack_type") or diagnosis.get("attack_type") or failure_node),
+                        "trigger_condition": trigger,
+                        "defense_rule": defense_rule,
+                        "scope": str(patch.get("scope") or "failure_type"),
+                        "rationale": str(patch.get("rationale") or repair_direction),
+                        "proposed_rule": defense_rule,
+                        "generation_mode": "llm",
+                    }
+                )
+                candidates.append(patch)
+                seen_rules.add(defense_rule.lower())
+                if len(candidates) >= max_candidates:
+                    return candidates
+        return candidates
+
     def generate_candidate_patches_batch(
         self,
         diagnoses: list[dict],

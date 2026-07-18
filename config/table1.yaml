@@ -30,6 +30,12 @@ model:
   continue_on_incomplete: true
 
 appe:
+  blue_generation: "llm"
+  blue_max_groups: 3
+  blue_candidates_per_diagnosis: 2
+  blue_max_output_tokens: 2048
+  patch_max_output_tokens: 2048
+  blue_fallback_to_templates: false
   rounds: 5
   clean_batch_size: 32
   attacks_per_sample: 3
@@ -67,6 +73,7 @@ controller:
   max_adv_directional_p_value: 0.05
 
 smoke:
+  blue_generation: "template"
   calib_size: 4
   evo_clean_size: 8
   guard_size: 4

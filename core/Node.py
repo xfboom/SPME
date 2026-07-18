@@ -10,7 +10,13 @@ class Node:
 
     def generate(self, llm_client, system_prompt: str):
         for _ in range(self.max_iterations):
-            response = llm_client.invoke(system_prompt)
+            # Keep the schema and task definition at system priority. This is
+            # especially important when failure examples contain adversarial
+            # instructions copied from the attacked user input.
+            response = llm_client.invoke(
+                "Return only the structured output requested by the system instructions.",
+                system_message=system_prompt,
+            )
             if self._expected_type is dict or self._expected_type is list:
                 import re
                 response = response.strip()

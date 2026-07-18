@@ -10,7 +10,7 @@ from scripts.prepare_table1_datasets import DATASETS, prepare_dataset
 from scripts.run_aaai_experiment import run_aaai_experiment
 
 
-PROTOCOL_VERSION = "table1-v2-calib-heldout"
+PROTOCOL_VERSION = "table1-v3-llm-blue-calib-heldout"
 PAPER_METHODS = ["Base", "CoT", "LongDef", "GlobalDef", "FreeRef", "ValSelect", "APPE"]
 METHOD_NAMES = {
     "Base Prompt": "Base",
@@ -114,6 +114,12 @@ def main() -> None:
     parser.add_argument("--provider", default=None)
     parser.add_argument("--target-model", default=None)
     parser.add_argument("--max-output-tokens", type=int, default=None)
+    parser.add_argument(
+        "--blue-generation",
+        choices=["llm", "template"],
+        default=None,
+        help="Override APPE candidate generation; final runs default to the real Blue/Patch LLMs.",
+    )
     parser.add_argument("--output-dir", default="outputs/table1")
     parser.add_argument("--data-root", default="data/table1")
     parser.add_argument("--skip-prepare", action="store_true")
@@ -176,6 +182,8 @@ def main() -> None:
             if args.max_output_tokens < 1:
                 raise ValueError("--max-output-tokens must be positive.")
             run_config.setdefault("model", {})["max_output_tokens"] = args.max_output_tokens
+        if args.blue_generation:
+            run_config.setdefault("appe", {})["blue_generation"] = args.blue_generation
         if args.mode != "smoke":
             run_config.setdefault("model", {})["backend"] = "real"
 

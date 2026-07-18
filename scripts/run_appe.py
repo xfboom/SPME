@@ -53,6 +53,90 @@ def _controller_from_config(config: dict) -> PatchMetaController:
     )
 
 
+def _build_blue_committee(config: dict) -> tuple[BlueCommittee, str]:
+    """Build the real Blue/Patch LLM pair, or the deterministic smoke fallback."""
+    appe_cfg = config.get("appe", {})
+    backend = str(config.get("model", {}).get("backend", "real")).lower()
+    requested_mode = str(appe_cfg.get("blue_generation", "llm")).lower()
+    if requested_mode not in {"llm", "template"}:
+        raise ValueError("appe.blue_generation must be either 'llm' or 'template'.")
+
+    # Mock smoke runs must never consume external model quota.
+    mode = "template" if backend == "mock" else requested_mode
+    prompt_manager = PromptManager(str(root_path("_prompts")))
+    if mode == "template":
+        return BlueCommittee(None, prompt_manager), mode
+
+    from core.LLMClient import LLMClient
+
+    provider = config.get("model", {}).get("provider") or None
+    blue_client = LLMClient(
+        provider=provider,
+        role="blue",
+        max_output_tokens=int(appe_cfg.get("blue_max_output_tokens", 2048)),
+    )
+    patch_client = LLMClient(
+        provider=provider,
+        role="patch",
+        max_output_tokens=int(appe_cfg.get("patch_max_output_tokens", 2048)),
+    )
+    return BlueCommittee(blue_client, prompt_manager, patch_llm_client=patch_client), mode
+
+
+def _generate_blue_candidates(
+    *,
+    blue: BlueCommittee,
+    blue_mode: str,
+    failures: list[dict],
+    current_rules: list[str],
+    max_candidates: int,
+    appe_cfg: dict,
+    use_failure_ontology: bool,
+    single_agent: bool,
+) -> tuple[list[dict], list[dict], str, str]:
+    """Run real Blue/Patch inference and fall back explicitly when configured."""
+    if blue_mode == "llm" and failures:
+        try:
+            diagnoses = blue.diagnose_failures_llm_grouped(
+                failures,
+                max_groups=int(appe_cfg.get("blue_max_groups", 3)),
+                use_failure_ontology=use_failure_ontology,
+            )
+            candidates = blue.generate_candidate_patches_llm(
+                diagnoses,
+                current_rules,
+                max_candidates=max_candidates,
+                candidates_per_diagnosis=(
+                    1 if single_agent else int(appe_cfg.get("blue_candidates_per_diagnosis", 2))
+                ),
+            )
+            if candidates:
+                return diagnoses, candidates, "llm", ""
+            raise RuntimeError("Blue/Patch LLM produced no distinct valid candidates")
+        except Exception as exc:
+            if not bool(appe_cfg.get("blue_fallback_to_templates", True)):
+                raise
+            fallback_reason = f"{type(exc).__name__}: {exc}"
+            print(f"[APPE] Blue LLM fallback to templates: {fallback_reason}", flush=True)
+    else:
+        fallback_reason = ""
+
+    diagnoses = blue.diagnose_failures_batch(
+        failures,
+        use_failure_ontology=use_failure_ontology,
+    )
+    candidates = blue.generate_candidate_patches_batch(
+        diagnoses,
+        current_rules,
+        max_candidates=max_candidates,
+        single_agent=single_agent,
+        use_failure_ontology=use_failure_ontology,
+    )
+    for candidate in candidates:
+        candidate["generation_mode"] = "template"
+    return diagnoses, candidates, "template", fallback_reason
+
+
 def _paired_change_counts(old_predictions: list[dict], new_predictions: list[dict]) -> tuple[int, int]:
     """Return paired (improvements, regressions) for matching sample ids."""
     old_by_id = {str(row.get("sample_id")): bool(row.get("is_correct")) for row in old_predictions}
@@ -236,7 +320,7 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
         max_prompt_tokens=int(prompt_cfg.get("max_tokens", 1500)),
     )
     controller = _controller_from_config(config)
-    blue = BlueCommittee(None, PromptManager("_prompts"))
+    blue, blue_mode = _build_blue_committee(config)
 
     attack_cfg = config.get("attacks", {})
     seen_attacks = [canonical_attack_type(name) for name in attack_cfg.get("seen", [])]
@@ -279,6 +363,10 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
             "clean_regression_guard": "guard",
             "round_audit": "fixed guard + calib; no test examples",
             "final_evaluation": "test only after prompt evolution is frozen",
+            "blue_generation_requested": appe_cfg.get("blue_generation", "llm"),
+            "blue_generation_effective": blue_mode,
+            "blue_diagnosis": "one representative failure per attack family",
+            "patch_selection": "candidate patches are measured on calibration/guard data",
             "sizes": {
                 "calib": len(calib),
                 "calib_seen_adv": len(calib_seen_adv),
@@ -295,7 +383,8 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
 
     print(
         f"[APPE] variant={variant}, rounds={rounds}, "
-        f"clean_batch_size={clean_batch_size}, model_backend={config.get('model', {}).get('backend')}",
+        f"clean_batch_size={clean_batch_size}, model_backend={config.get('model', {}).get('backend')}, "
+        f"blue_generation={blue_mode}",
         flush=True,
     )
 
@@ -363,13 +452,26 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
         print(f"[APPE] Round {round_idx}/{rounds}: failures={len(failures)}", flush=True)
 
         current_rules = [patch.repair_rule for patch in memory.get_active_patches()]
-        diagnoses = blue.diagnose_failures_batch(failures, use_failure_ontology=use_failure_ontology)
-        candidate_patch_jsons = blue.generate_candidate_patches_batch(
-            diagnoses,
-            current_rules,
+        diagnoses, candidate_patch_jsons, round_blue_mode, blue_fallback_reason = _generate_blue_candidates(
+            blue=blue,
+            blue_mode=blue_mode,
+            failures=failures,
+            current_rules=current_rules,
             max_candidates=max_candidates,
-            single_agent=single_agent,
+            appe_cfg=appe_cfg,
             use_failure_ontology=use_failure_ontology,
+            single_agent=single_agent,
+        )
+        save_jsonl(round_dir / "blue_diagnoses.jsonl", diagnoses)
+        save_json(
+            round_dir / "blue_generation.json",
+            {
+                "requested_mode": blue_mode,
+                "effective_mode": round_blue_mode,
+                "fallback_reason": blue_fallback_reason,
+                "diagnosis_count": len(diagnoses),
+                "candidate_count": len(candidate_patch_jsons),
+            },
         )
         save_jsonl(round_dir / "candidate_patches.jsonl", candidate_patch_jsons)
         print(

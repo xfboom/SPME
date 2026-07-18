@@ -194,6 +194,12 @@ def apply_profile_overrides(
         "fast_eval",
         "evolution_clean_eval_size",
         "evolution_seen_eval_size",
+        "blue_generation",
+        "blue_max_groups",
+        "blue_candidates_per_diagnosis",
+        "blue_max_output_tokens",
+        "patch_max_output_tokens",
+        "blue_fallback_to_templates",
     ]:
         if key in overrides:
             appe[key] = overrides[key]
