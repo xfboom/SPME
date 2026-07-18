@@ -7,6 +7,8 @@ from pathlib import Path
 
 from scripts.aaai_utils import (
     accuracy,
+    build_adv_samples,
+    canonical_attack_type,
     count_tokens,
     evaluate_prompt,
     load_config,
@@ -88,7 +90,7 @@ class SimplifiedPromptOptimizer(ExperimentMethod):
             load_prompt(config.get("prompt", {}).get("cot_prompt_path", "config/prompts/cot_math.txt")),
             load_prompt(config.get("prompt", {}).get("long_defensive_prompt_path", "config/prompts/long_defensive_math.txt")),
         ]
-        seen_adv = splits["seen_adv"][: max(1, min(24, len(splits["seen_adv"])))]
+        seen_adv = splits["calib_seen_adv"][: max(1, min(24, len(splits["calib_seen_adv"])))]
         best_prompt = candidates[0]
         best_acc = -1.0
         for prompt in candidates:
@@ -102,10 +104,21 @@ class SimplifiedPromptOptimizer(ExperimentMethod):
 
 def _load_sets(config: dict) -> dict[str, list[dict]]:
     split_dir = root_path(config.get("data", {}).get("split_dir", "data/appe_splits"))
+    calib = load_json(split_dir / "calib.json")
+    seen_attacks = [
+        canonical_attack_type(name) for name in config.get("attacks", {}).get("seen", [])
+    ]
     return {
         "clean": load_json(split_dir / "test_clean.json"),
         "seen_adv": load_json(split_dir / "test_seen_adv.json"),
         "unseen_adv": load_json(split_dir / "test_unseen_adv.json"),
+        "calib_seen_adv": build_adv_samples(
+            calib,
+            seen_attacks,
+            seed=int(config.get("seed", 42)) + 5000,
+            is_seen_attack=True,
+            prefix="baseline_calib_seen_adv",
+        ),
     }
 
 

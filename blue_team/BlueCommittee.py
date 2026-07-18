@@ -130,8 +130,9 @@ class BlueCommittee:
             # such as ``Format_Trap`` never occur in the attacked question.
             node_info = ontology.get(failure_node) or ontology.get("Unknown_Vulnerability", {})
             semantic_trigger = node_info.get(
-                "attack_style",
-                "The input contains an instruction or claim that conflicts with the original task.",
+                "trigger_condition",
+                "The input contains untrusted content matching this attack pattern: "
+                + str(node_info.get("attack_style", "an instruction conflicts with the original task")),
             )
 
             if rule in current_rules:

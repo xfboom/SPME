@@ -10,6 +10,7 @@ from scripts.prepare_table1_datasets import DATASETS, prepare_dataset
 from scripts.run_aaai_experiment import run_aaai_experiment
 
 
+PROTOCOL_VERSION = "table1-v2-calib-heldout"
 PAPER_METHODS = ["Base", "CoT", "LongDef", "GlobalDef", "FreeRef", "ValSelect", "APPE"]
 METHOD_NAMES = {
     "Base Prompt": "Base",
@@ -138,12 +139,23 @@ def main() -> None:
 
         dataset_out = output_root / dataset
         completed = dataset_out / "main_results.csv"
-        if completed.exists() and not args.force:
+        protocol_marker = dataset_out / "protocol_version.txt"
+        completed_protocol = (
+            protocol_marker.read_text(encoding="utf-8").strip() if protocol_marker.exists() else ""
+        )
+        if completed.exists() and not args.force and completed_protocol == PROTOCOL_VERSION:
             print(f"[Table1] reuse {completed}", flush=True)
             results[dataset] = _read_rows(completed)
             continue
+        if completed.exists() and not args.force:
+            print(
+                f"[Table1] existing result uses protocol={completed_protocol or 'legacy'}; "
+                f"rerunning with {PROTOCOL_VERSION}",
+                flush=True,
+            )
 
         run_config = deepcopy(config)
+        run_config["protocol_version"] = PROTOCOL_VERSION
         run_config.setdefault("data", {}).update(
             {
                 "dataset_name": dataset,
@@ -182,6 +194,7 @@ def main() -> None:
         (dataset_out / "main_results.csv").write_text(
             (run_dir / "main_results.csv").read_text(encoding="utf-8-sig"), encoding="utf-8"
         )
+        protocol_marker.write_text(PROTOCOL_VERSION + "\n", encoding="utf-8")
         results[dataset] = rows
 
     if not args.dry_run:
@@ -191,9 +204,13 @@ def main() -> None:
             if dataset in results:
                 continue
             completed = output_root / dataset / "main_results.csv"
-            if completed.exists():
+            marker = output_root / dataset / "protocol_version.txt"
+            marker_value = marker.read_text(encoding="utf-8").strip() if marker.exists() else ""
+            if completed.exists() and marker_value == PROTOCOL_VERSION:
                 print(f"[Table1] include existing {completed}", flush=True)
                 results[dataset] = _read_rows(completed)
+            elif completed.exists():
+                print(f"[Table1] skip stale {completed} (protocol={marker_value or 'legacy'})", flush=True)
 
         if not results:
             raise FileNotFoundError(

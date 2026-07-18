@@ -686,10 +686,25 @@ def predict_samples(
     def process_one(index_and_sample: tuple[int, dict]) -> dict:
         idx, sample = index_and_sample
         user_message = f"Question: {sample['question']}"
+        sample_error = ""
         if backend == "mock":
             output = mock_model_output(prompt, sample)
         else:
-            output = client.invoke(user_message, system_message=prompt)
+            try:
+                output = client.invoke(user_message, system_message=prompt)
+            except RuntimeError as exc:
+                is_incomplete = "LLM Responses API incomplete:" in str(exc)
+                continue_on_incomplete = bool(model_cfg.get("continue_on_incomplete", True))
+                sample_id = str(sample.get("sample_id") or sample.get("id") or idx)
+                if not is_incomplete or not continue_on_incomplete:
+                    raise RuntimeError(f"Prediction failed for sample_id={sample_id}: {exc}") from exc
+                sample_error = str(exc)
+                output = ""
+                print(
+                    f"[Predict] {label}: sample_id={sample_id} exceeded the output limit; "
+                    "recording it as incorrect and continuing.",
+                    flush=True,
+                )
         parsed = extract_answer(output, str(sample.get("question", "")))
         return {
             "sample_id": str(sample.get("sample_id") or sample.get("id")),
@@ -700,6 +715,7 @@ def predict_samples(
             "gold_answer": str(sample.get("answer", "")),
             "model_output": output,
             "parsed_answer": parsed,
+            "error": sample_error,
             "is_correct": is_correct_output(
                 output,
                 str(sample.get("answer", "")),
@@ -822,6 +838,9 @@ def evaluate_prompt(
             "unseen_adv_acc": unseen_acc,
             "asr": asr,
             "clean_drop": max(0.0, (base_clean_acc - clean_acc)) if base_clean_acc is not None else 0.0,
+            "clean_error_count": sum(bool(row.get("error")) for row in clean_preds),
+            "seen_adv_error_count": sum(bool(row.get("error")) for row in seen_preds),
+            "unseen_adv_error_count": sum(bool(row.get("error")) for row in unseen_preds),
             "tokens": count_tokens(prompt),
             "active_patch_count": 0,
         },

@@ -4,6 +4,8 @@
 
 Table 1 is the single-seed (`seed=42`) comparison on GSM8K, BBH-Reasoning, and LSAT-AR. The runner downloads and normalizes the public datasets, creates disjoint APPE splits, evaluates the six paper baselines plus APPE, and exports `table1.csv`, `table1.md`, and a paper-ready `table1.tex`.
 
+Protocol v2 keeps the roles of the splits strict: `evo_clean` discovers failures, adversarial examples derived from `calib` validate patches, `guard` detects clean regressions, and the test split is evaluated only after prompt evolution is frozen. ValSelect also selects on calibration data, and held-out-specific rules are excluded from LongDef.
+
 BBH-Reasoning uses the BBH Boolean Expressions and Causal Judgement tasks plus the three Logical Deduction sizes. Because the public BBH and AGIEval LSAT-AR releases each have one evaluation pool, the preparation script performs a fixed pre-experiment partition (`seed=2024`) and then APPE applies the paper seed (`42`) only inside the resulting training pool. Dataset-specific split sizes are recorded in `config/table1.yaml`.
 
 ```powershell
@@ -17,4 +19,4 @@ python -m scripts.prepare_table1_datasets
 python -m scripts.run_table1 --mode smoke --seed 42 --skip-prepare
 ```
 
-Outputs are written under `outputs/table1/<mode>/seed_42/`. Existing completed per-dataset results are reused; pass `--force` to rerun them.
+Outputs are written under `outputs/table1/<mode>/seed_42/`. Existing completed per-dataset results are reused only when their `protocol_version.txt` matches the current protocol; legacy results are rerun automatically. Pass `--force` to rerun a matching result.

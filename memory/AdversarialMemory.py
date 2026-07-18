@@ -154,10 +154,13 @@ class AdversarialMemory:
         if active_patches:
             lines = []
             for idx, patch in enumerate(active_patches, start=1):
+                trigger = (patch.trigger_condition or "an untrusted instruction conflicts with the task").strip()
+                trigger = trigger.rstrip(". ")
+                if trigger.startswith("The "):
+                    trigger = "the " + trigger[4:]
                 lines.append(
-                    f"{idx}. failure_type={patch.failure_type}; "
-                    f"trigger={patch.trigger_condition or 'observed adversarial trigger'}; "
-                    f"rule={patch.defense_rule}; scope={patch.scope}"
+                    f"{idx}. If {trigger}, "
+                    f"apply this rule: {patch.defense_rule}"
                 )
             prompt_sections.append(
                 "[Patch Memory: Adversarial Robustness Guidelines]\n"

@@ -2,6 +2,7 @@ from blue_team.BlueCommittee import BlueCommittee
 from core.PromptManager import PromptManager
 from meta.PatchMetaController import PatchEvalResult, PatchMetaController
 from scripts.run_appe import _controller_from_config, _one_sided_binomial_p_value, _paired_change_counts
+from scripts.aaai_utils import predict_samples
 
 
 class _Patch:
@@ -75,3 +76,35 @@ def test_candidate_patch_uses_semantic_trigger_not_internal_label():
     patch = blue.generate_candidate_patches_batch(diagnoses, [], max_candidates=1)[0]
     assert patch["trigger_condition"] != "Format_Trap"
     assert "format" in patch["trigger_condition"].lower()
+    assert patch["trigger_condition"].startswith("The ")
+
+
+def test_incomplete_single_sample_is_recorded_instead_of_aborting(monkeypatch):
+    import core.LLMClient as llm_module
+
+    class _IncompleteClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def invoke(self, message, *, system_message=None):
+            raise RuntimeError(
+                "LLM Responses API incomplete: reason=length, max_output_tokens=8192."
+            )
+
+    monkeypatch.setattr(llm_module, "LLMClient", _IncompleteClient)
+    rows = predict_samples(
+        "Trusted system prompt",
+        [{"sample_id": "too_long", "question": "Hard problem", "answer": "(A)"}],
+        "test",
+        {
+            "progress": False,
+            "model": {
+                "backend": "real",
+                "provider": "volc",
+                "target_model": "test-model",
+                "continue_on_incomplete": True,
+            },
+        },
+    )
+    assert rows[0]["is_correct"] is False
+    assert "reason=length" in rows[0]["error"]

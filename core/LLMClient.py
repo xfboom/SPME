@@ -200,7 +200,7 @@ class LLMClient:
                 current_limit = int(payload["max_output_tokens"])
                 retry_limit = max(
                     self.max_output_tokens,
-                    int(os.environ.get("LLM_INCOMPLETE_MAX_OUTPUT_TOKENS", "4096")),
+                    int(os.environ.get("LLM_INCOMPLETE_MAX_OUTPUT_TOKENS", "8192")),
                 )
                 if current_limit < retry_limit and attempt < self.max_retries:
                     next_limit = min(current_limit * 2, retry_limit)
@@ -315,7 +315,10 @@ class LLMClient:
             f"reasoning_tokens={output_details.get('reasoning_tokens', 'unknown')}",
             f"response_id={data.get('id') or 'unknown'}",
         ]
-        hint = " Increase max_output_tokens or disable/reduce model reasoning."
+        hint = (
+            " Increase LLM_INCOMPLETE_MAX_OUTPUT_TOKENS, reduce model reasoning, "
+            "or enable per-sample error continuation in the evaluator."
+        )
         raise RuntimeError("LLM Responses API incomplete: " + ", ".join(fields) + "." + hint)
 
     def _sleep_before_retry(self, attempt: int, data: dict | None = None, reason: str | None = None) -> None:

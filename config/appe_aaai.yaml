@@ -27,6 +27,7 @@ model:
   temperature: 0.0
   max_output_tokens: 512
   concurrency: 4
+  continue_on_incomplete: true
 
 appe:
   rounds: 5
@@ -36,8 +37,8 @@ appe:
   adv_validation_size: 64
   candidate_patches_per_round: 6
   enable_round_rollback: true
-  rollback_clean_drop: 0.05
-  rollback_seen_drop: 0.05
+  rollback_clean_drop: 0.02
+  rollback_seen_drop: 0.02
 
 attacks:
   seen:

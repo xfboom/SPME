@@ -20,6 +20,8 @@ class PatchEvalResult:
     clean_improvements: int = 0
     clean_regressions: int = 0
     adv_directional_p_value: float = 1.0
+    old_error_count: int = 0
+    new_error_count: int = 0
 
 
 class PatchMetaController:
@@ -81,6 +83,9 @@ class PatchMetaController:
         )
 
     def decide(self, patch, eval_result: PatchEvalResult) -> PatchDecision:
+        if eval_result.new_error_count > eval_result.old_error_count:
+            return "reject"
+
         if eval_result.clean_drop > self.clean_drop_threshold:
             return "reject"
 

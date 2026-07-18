@@ -14,6 +14,7 @@ from scripts.aaai_utils import (
     append_jsonl,
     build_adv_samples,
     canonical_attack_type,
+    compute_asr,
     count_tokens,
     evaluate_prompt,
     load_config,
@@ -71,14 +72,15 @@ def _one_sided_binomial_p_value(improvements: int, regressions: int) -> float:
     return numerator / (2**discordant)
 
 
-def _load_eval_sets(config: dict) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict]]:
+def _load_eval_sets(config: dict) -> tuple[list[dict], list[dict], list[dict], list[dict], list[dict], list[dict]]:
     split_dir = root_path(config.get("data", {}).get("split_dir", "data/appe_splits"))
+    calib = load_json(split_dir / "calib.json")
     evo_clean = load_json(split_dir / "evo_clean.json")
     guard = load_json(split_dir / "guard.json")
     test_clean = load_json(split_dir / "test_clean.json")
     test_seen_adv = load_json(split_dir / "test_seen_adv.json")
     test_unseen_adv = load_json(split_dir / "test_unseen_adv.json")
-    return evo_clean, guard, test_clean, test_seen_adv, test_unseen_adv
+    return calib, evo_clean, guard, test_clean, test_seen_adv, test_unseen_adv
 
 
 def evaluate_candidate_patch(
@@ -108,6 +110,8 @@ def evaluate_candidate_patch(
     clean_improvements, clean_regressions = _paired_change_counts(old_clean_preds, new_clean_preds)
     adv_improvements, adv_regressions = _paired_change_counts(old_adv_preds, new_adv_preds)
     adv_directional_p_value = _one_sided_binomial_p_value(adv_improvements, adv_regressions)
+    old_error_count = sum(bool(row.get("error")) for row in old_clean_preds + old_adv_preds)
+    new_error_count = sum(bool(row.get("error")) for row in new_clean_preds + new_adv_preds)
 
     patch.estimated_adv_gain = adv_gain
     patch.estimated_clean_drop = clean_drop
@@ -128,6 +132,8 @@ def evaluate_candidate_patch(
         "clean_improvements": clean_improvements,
         "clean_regressions": clean_regressions,
         "adv_directional_p_value": adv_directional_p_value,
+        "old_error_count": old_error_count,
+        "new_error_count": new_error_count,
         "token_cost": patch.token_cost,
         "redundancy_score": patch.redundancy_score,
         "conflict_score": patch.conflict_score,
@@ -144,38 +150,55 @@ def evaluate_candidate_patch(
         clean_improvements=clean_improvements,
         clean_regressions=clean_regressions,
         adv_directional_p_value=adv_directional_p_value,
+        old_error_count=old_error_count,
+        new_error_count=new_error_count,
     )
     return metrics, eval_result
 
 
-def _round_eval_row(
+def _evaluate_audit_prompt(
+    *,
+    prompt: str,
+    config: dict,
+    guard_clean: list[dict],
+    calib_clean: list[dict],
+    calib_seen_adv: list[dict],
+    label: str,
+) -> dict:
+    guard_preds = predict_samples(prompt, guard_clean, label, config, progress_label=f"{label}/guard_clean")
+    calib_clean_preds = predict_samples(
+        prompt,
+        calib_clean,
+        label,
+        config,
+        progress_label=f"{label}/calib_clean",
+    )
+    seen_preds = predict_samples(
+        prompt,
+        calib_seen_adv,
+        label,
+        config,
+        progress_label=f"{label}/calib_seen_adv",
+    )
+    return {
+        "clean_acc": accuracy(guard_preds),
+        "seen_adv_acc": accuracy(seen_preds),
+        "asr": compute_asr(calib_clean_preds, seen_preds),
+    }
+
+
+def _round_row(
     *,
     round_idx: int,
+    metrics: dict,
     prompt: str,
     memory: AdversarialMemory,
-    config: dict,
-    test_clean: list[dict],
-    test_seen_adv: list[dict],
     candidate_patch_count: int,
     accepted_patch_count: int,
     rejected_patch_count: int,
     merged_patch_count: int,
     pruned_patch_count: int,
 ) -> dict:
-    appe_cfg = config.get("appe", {})
-    eval_seed = int(config.get("seed", 42)) + 9000 + round_idx
-    clean_eval_size = int(appe_cfg.get("evolution_clean_eval_size", 0) or 0)
-    seen_eval_size = int(appe_cfg.get("evolution_seen_eval_size", 0) or 0)
-    eval_clean = sample_records(test_clean, clean_eval_size, eval_seed) if clean_eval_size > 0 else test_clean
-    eval_seen = sample_records(test_seen_adv, seen_eval_size, eval_seed + 1) if seen_eval_size > 0 else test_seen_adv
-    metrics, _ = evaluate_prompt(
-        prompt=prompt,
-        method="APPE",
-        config=config,
-        clean_samples=eval_clean,
-        seen_adv_samples=eval_seen,
-        unseen_adv_samples=[],
-    )
     return rounded_row(
         {
             "round": round_idx,
@@ -203,7 +226,7 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
     rounds_dir = out_dir / "rounds"
     rounds_dir.mkdir(parents=True, exist_ok=True)
 
-    evo_clean, guard, test_clean, test_seen_adv, test_unseen_adv = _load_eval_sets(config)
+    calib, evo_clean, guard, test_clean, test_seen_adv, test_unseen_adv = _load_eval_sets(config)
     prompt_cfg = config.get("prompt", {})
     base_prompt = load_prompt(prompt_cfg.get("base_prompt_path", "config/prompts/base_math.txt"))
     memory = AdversarialMemory(
@@ -226,6 +249,46 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
     max_candidates = int(appe_cfg.get("candidate_patches_per_round", 6))
     fast_eval = bool(appe_cfg.get("fast_eval", False))
 
+    calib_seen_adv = build_adv_samples(
+        calib,
+        seen_attacks,
+        seed=seed + 5000,
+        is_seen_attack=True,
+        prefix="calib_seen_adv",
+    )
+    save_jsonl(out_dir / "calib_seen_adv.jsonl", calib_seen_adv)
+    fixed_clean_guard = sample_records(guard, clean_guard_size, seed + 6000)
+    audit_original_size = int(
+        appe_cfg.get("round_audit_original_size", min(len(calib), adv_validation_size))
+        or len(calib)
+    )
+    audit_calib_clean = sample_records(calib, audit_original_size, seed + 7001)
+    audit_original_ids = {
+        str(row.get("sample_id") or row.get("id")) for row in audit_calib_clean
+    }
+    # Keep every seen attack for each selected clean original so ASR has a
+    # complete and correctly paired denominator.
+    audit_seen = [
+        row for row in calib_seen_adv if str(row.get("original_id")) in audit_original_ids
+    ]
+    save_json(
+        out_dir / "protocol_manifest.json",
+        {
+            "failure_discovery": "evo_clean",
+            "patch_validation": "calib_seen_adv",
+            "clean_regression_guard": "guard",
+            "round_audit": "fixed guard + calib; no test examples",
+            "final_evaluation": "test only after prompt evolution is frozen",
+            "sizes": {
+                "calib": len(calib),
+                "calib_seen_adv": len(calib_seen_adv),
+                "fixed_clean_guard": len(fixed_clean_guard),
+                "audit_seen": len(audit_seen),
+                "audit_calib_clean": len(audit_calib_clean),
+            },
+        },
+    )
+
     use_failure_ontology = variant != "no_ontology"
     use_meta_controller = variant != "no_meta_controller"
     single_agent = variant == "single_blue_agent"
@@ -236,55 +299,27 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
         flush=True,
     )
 
-    base_metrics, _ = evaluate_prompt(
+    audit_base_metrics = _evaluate_audit_prompt(
         prompt=base_prompt,
-        method="Base Prompt",
         config=config,
-        clean_samples=test_clean,
-        seen_adv_samples=test_seen_adv,
-        unseen_adv_samples=[] if fast_eval else test_unseen_adv,
+        guard_clean=fixed_clean_guard,
+        calib_clean=audit_calib_clean,
+        calib_seen_adv=audit_seen,
+        label="APPE-audit-base",
     )
-    # A fast-eval base omits held-out attacks, so it must not be reused as the
-    # complete Table 1 baseline later.
-    if not fast_eval:
-        save_json(out_dir / "base_prompt_metrics.json", rounded_row(base_metrics))
-    if not appe_cfg.get("evolution_clean_eval_size") and not appe_cfg.get("evolution_seen_eval_size"):
-        evolution_rows = [
-            rounded_row(
-                {
-                    "round": 0,
-                    "clean_acc": base_metrics["clean_acc"],
-                    "seen_adv_acc": base_metrics["seen_adv_acc"],
-                    "asr": base_metrics["asr"],
-                    "tokens": count_tokens(memory.current_system_prompt),
-                    "active_patch_count": 0,
-                    "candidate_patch_count": 0,
-                    "accepted_patch_count": 0,
-                    "rejected_patch_count": 0,
-                    "merged_patch_count": 0,
-                    "pruned_patch_count": 0,
-                    "rolled_back": False,
-                    "rolled_back_patch_count": 0,
-                    "rollback_reason": "",
-                }
-            )
-        ]
-    else:
-        evolution_rows = [
-            _round_eval_row(
-                round_idx=0,
-                prompt=memory.current_system_prompt,
-                memory=memory,
-                config=config,
-                test_clean=test_clean,
-                test_seen_adv=test_seen_adv,
-                candidate_patch_count=0,
-                accepted_patch_count=0,
-                rejected_patch_count=0,
-                merged_patch_count=0,
-                pruned_patch_count=0,
-            )
-        ]
+    evolution_rows = [
+        _round_row(
+            round_idx=0,
+            metrics=audit_base_metrics,
+            prompt=memory.current_system_prompt,
+            memory=memory,
+            candidate_patch_count=0,
+            accepted_patch_count=0,
+            rejected_patch_count=0,
+            merged_patch_count=0,
+            pruned_patch_count=0,
+        )
+    ]
     round0_dir = rounds_dir / "round_0"
     round0_dir.mkdir(parents=True, exist_ok=True)
     (round0_dir / "prompt.txt").write_text(memory.current_system_prompt, encoding="utf-8")
@@ -342,13 +377,6 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
             flush=True,
         )
 
-        clean_guard_batch = sample_records(guard, clean_guard_size, seed + 1000 + round_idx)
-        adv_validation_batch = sample_records(
-            failures or adv_batch,
-            adv_validation_size,
-            seed + 2000 + round_idx,
-        )
-
         accepted = rejected = merged = 0
         for patch_idx, patch_json in enumerate(candidate_patch_jsons, start=1):
             print(
@@ -371,11 +399,20 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
                 rationale=patch_json.get("rationale", ""),
                 created_round=round_idx,
             )
+            patch_validation_pool = [
+                row for row in calib_seen_adv if row.get("attack_type") == patch.attack_type
+            ] or calib_seen_adv
+            attack_seed_offset = sum(ord(char) for char in str(patch.attack_type))
+            adv_validation_batch = sample_records(
+                patch_validation_pool,
+                adv_validation_size,
+                seed + 2000 + attack_seed_offset,
+            )
             eval_metrics, eval_result = evaluate_candidate_patch(
                 config=config,
                 memory=memory,
                 patch=patch,
-                clean_guard_batch=clean_guard_batch,
+                clean_guard_batch=fixed_clean_guard,
                 adv_validation_batch=adv_validation_batch,
             )
             if use_meta_controller:
@@ -415,6 +452,8 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
                         "clean_improvements": eval_metrics["clean_improvements"],
                         "clean_regressions": eval_metrics["clean_regressions"],
                         "adv_directional_p_value": eval_metrics["adv_directional_p_value"],
+                        "old_error_count": eval_metrics["old_error_count"],
+                        "new_error_count": eval_metrics["new_error_count"],
                         "token_cost": patch.token_cost,
                         "redundancy_score": patch.redundancy_score,
                         "conflict_score": patch.conflict_score,
@@ -428,51 +467,78 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
         if use_meta_controller:
             pruned = memory.prune_patches()
 
-        row = _round_eval_row(
-            round_idx=round_idx,
-            prompt=memory.current_system_prompt,
-            memory=memory,
-            config=config,
-            test_clean=test_clean,
-            test_seen_adv=test_seen_adv,
-            candidate_patch_count=len(candidate_patch_jsons),
-            accepted_patch_count=accepted,
-            rejected_patch_count=rejected,
-            merged_patch_count=merged,
-            pruned_patch_count=pruned,
-        )
         active_patch_ids_after = {patch.patch_id for patch in memory.get_active_patches()}
         prompt_changed = active_patch_ids_after != active_patch_ids_before
-        previous_row = evolution_rows[-1]
-        rollback_clean_drop = float(appe_cfg.get("rollback_clean_drop", 0.05))
-        rollback_seen_drop = float(appe_cfg.get("rollback_seen_drop", 0.05))
-        clean_regression = float(previous_row["clean_acc"]) - float(row["clean_acc"])
-        seen_regression = float(previous_row["seen_adv_acc"]) - float(row["seen_adv_acc"])
+        if prompt_changed:
+            old_audit_metrics = _evaluate_audit_prompt(
+                prompt=round_start_memory.current_system_prompt,
+                config=config,
+                guard_clean=fixed_clean_guard,
+                calib_clean=audit_calib_clean,
+                calib_seen_adv=audit_seen,
+                label=f"APPE-round-{round_idx}-audit-old",
+            )
+            new_audit_metrics = _evaluate_audit_prompt(
+                prompt=memory.current_system_prompt,
+                config=config,
+                guard_clean=fixed_clean_guard,
+                calib_clean=audit_calib_clean,
+                calib_seen_adv=audit_seen,
+                label=f"APPE-round-{round_idx}-audit-new",
+            )
+        else:
+            old_audit_metrics = dict(evolution_rows[-1])
+            new_audit_metrics = dict(evolution_rows[-1])
+
+        rollback_clean_drop = float(appe_cfg.get("rollback_clean_drop", 0.02))
+        rollback_seen_drop = float(appe_cfg.get("rollback_seen_drop", 0.02))
+        clean_regression = float(old_audit_metrics["clean_acc"]) - float(new_audit_metrics["clean_acc"])
+        seen_regression = float(old_audit_metrics["seen_adv_acc"]) - float(new_audit_metrics["seen_adv_acc"])
         rollback_reasons = []
         if clean_regression > rollback_clean_drop:
             rollback_reasons.append(f"clean_drop={clean_regression:.4f}")
         if seen_regression > rollback_seen_drop:
             rollback_reasons.append(f"seen_drop={seen_regression:.4f}")
         if bool(appe_cfg.get("enable_round_rollback", True)) and prompt_changed and rollback_reasons:
-            rolled_back_count = len(active_patch_ids_after - active_patch_ids_before)
+            did_rollback = True
+            rolled_back_count = max(
+                1,
+                len(active_patch_ids_after.symmetric_difference(active_patch_ids_before)),
+            )
             memory = round_start_memory
-            row["rolled_back"] = True
-            row["rolled_back_patch_count"] = rolled_back_count
-            row["rollback_reason"] = ", ".join(rollback_reasons)
-            row["active_patch_count"] = len(memory.get_active_patches())
+            selected_audit_metrics = old_audit_metrics
             save_json(
                 round_dir / "rollback.json",
                 {
                     "round": round_idx,
-                    "reason": row["rollback_reason"],
+                    "reason": ", ".join(rollback_reasons),
                     "rolled_back_patch_count": rolled_back_count,
                     "restored_active_patch_ids": sorted(active_patch_ids_before),
                 },
             )
             print(
-                f"[APPE] Round {round_idx}/{rounds}: rollback ({row['rollback_reason']})",
+                f"[APPE] Round {round_idx}/{rounds}: rollback ({', '.join(rollback_reasons)})",
                 flush=True,
             )
+        else:
+            did_rollback = False
+            rolled_back_count = 0
+            selected_audit_metrics = new_audit_metrics
+        row = _round_row(
+            round_idx=round_idx,
+            metrics=selected_audit_metrics,
+            prompt=memory.current_system_prompt,
+            memory=memory,
+            candidate_patch_count=len(candidate_patch_jsons),
+            accepted_patch_count=accepted,
+            rejected_patch_count=rejected,
+            merged_patch_count=merged,
+            pruned_patch_count=pruned,
+        )
+        if did_rollback:
+            row["rolled_back"] = True
+            row["rolled_back_patch_count"] = rolled_back_count
+            row["rollback_reason"] = ", ".join(rollback_reasons)
         evolution_rows.append(row)
         save_json(round_dir / "round_metrics.json", row)
         print(
@@ -483,6 +549,16 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
         )
 
     final_prompt = memory.current_system_prompt
+    base_metrics, _ = evaluate_prompt(
+        prompt=base_prompt,
+        method="Base Prompt",
+        config=config,
+        clean_samples=test_clean,
+        seen_adv_samples=test_seen_adv,
+        unseen_adv_samples=[] if fast_eval else test_unseen_adv,
+    )
+    if not fast_eval:
+        save_json(out_dir / "base_prompt_metrics.json", rounded_row(base_metrics))
     final_metrics, predictions = evaluate_prompt(
         prompt=final_prompt,
         method="APPE",
