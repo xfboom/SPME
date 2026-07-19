@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Literal
 
 
@@ -20,6 +21,11 @@ class PatchEvalResult:
     clean_improvements: int = 0
     clean_regressions: int = 0
     adv_directional_p_value: float = 1.0
+    adv_validation_count: int = 0
+    global_adv_gain: float = 0.0
+    global_adv_improvements: int = 0
+    global_adv_regressions: int = 0
+    global_adv_directional_p_value: float = 1.0
     old_error_count: int = 0
     new_error_count: int = 0
 
@@ -50,6 +56,8 @@ class PatchMetaController:
         token_budget_unit: int = 80,
         min_adv_net_improvements: int = 0,
         max_adv_directional_p_value: float = 1.0,
+        max_global_adv_drop: float = 0.0,
+        global_adv_weight: float = 0.5,
     ):
         self.adv_gain_threshold = adv_gain_threshold
         self.clean_drop_threshold = clean_drop_threshold
@@ -66,6 +74,8 @@ class PatchMetaController:
         self.token_budget_unit = max(1, token_budget_unit)
         self.min_adv_net_improvements = max(0, int(min_adv_net_improvements))
         self.max_adv_directional_p_value = float(max_adv_directional_p_value)
+        self.max_global_adv_drop = max(0.0, float(max_global_adv_drop))
+        self.global_adv_weight = float(global_adv_weight)
 
     def score(self, patch, eval_result: PatchEvalResult) -> float:
         token_cost = getattr(patch, "token_cost", 0) or 0
@@ -73,6 +83,7 @@ class PatchMetaController:
 
         return (
             eval_result.adv_gain
+            + self.global_adv_weight * eval_result.global_adv_gain
             - self.lambda_clean * max(0.0, eval_result.clean_drop)
             - self.mu_token * token_penalty
             - self.nu_redundancy * getattr(patch, "redundancy_score", 0.0)
@@ -89,8 +100,19 @@ class PatchMetaController:
         if eval_result.clean_drop > self.clean_drop_threshold:
             return "reject"
 
+        # A localized repair may improve its target family while harming other
+        # seen attacks. Treat the global seen set as a non-inferiority guard.
+        if eval_result.global_adv_gain < -self.max_global_adv_drop:
+            return "reject"
+
         net_improvements = eval_result.adv_improvements - eval_result.adv_regressions
-        if net_improvements < self.min_adv_net_improvements:
+        required_improvements = self.min_adv_net_improvements
+        if eval_result.adv_validation_count > 0:
+            required_improvements = min(
+                required_improvements,
+                max(1, math.ceil(eval_result.adv_validation_count * 0.08)),
+            )
+        if net_improvements < required_improvements:
             return "reject"
 
         if eval_result.adv_directional_p_value > self.max_adv_directional_p_value:

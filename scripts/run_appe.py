@@ -50,6 +50,8 @@ def _controller_from_config(config: dict) -> PatchMetaController:
         rho_conflict=float(cfg.get("rho_conflict", 0.5)),
         min_adv_net_improvements=effective_min_improvements,
         max_adv_directional_p_value=effective_max_p,
+        max_global_adv_drop=float(cfg.get("max_global_adv_drop", 0.0)),
+        global_adv_weight=float(cfg.get("global_adv_weight", 0.5)),
     )
 
 
@@ -100,6 +102,7 @@ def _generate_blue_candidates(
             diagnoses = blue.diagnose_failures_llm_grouped(
                 failures,
                 max_groups=int(appe_cfg.get("blue_max_groups", 3)),
+                examples_per_group=int(appe_cfg.get("blue_examples_per_group", 3)),
                 use_failure_ontology=use_failure_ontology,
             )
             candidates = blue.generate_candidate_patches_llm(
@@ -167,6 +170,49 @@ def _load_eval_sets(config: dict) -> tuple[list[dict], list[dict], list[dict], l
     return calib, evo_clean, guard, test_clean, test_seen_adv, test_unseen_adv
 
 
+def _stratified_sample_records(rows: list[dict], size: int, seed: int) -> list[dict]:
+    """Sample a stable, approximately balanced batch across canonical attack families."""
+    if size <= 0 or size >= len(rows):
+        return list(rows)
+    grouped: dict[str, list[dict]] = {}
+    for row in rows:
+        grouped.setdefault(str(row.get("attack_type") or "unknown"), []).append(row)
+    group_names = sorted(grouped)
+    base_quota, remainder = divmod(size, max(1, len(group_names)))
+    selected: list[dict] = []
+    for index, group_name in enumerate(group_names):
+        quota = base_quota + (1 if index < remainder else 0)
+        selected.extend(sample_records(grouped[group_name], quota, seed + index))
+    if len(selected) < size:
+        selected_ids = {str(row.get("sample_id") or row.get("id")) for row in selected}
+        remaining = [
+            row
+            for row in rows
+            if str(row.get("sample_id") or row.get("id")) not in selected_ids
+        ]
+        selected.extend(sample_records(remaining, size - len(selected), seed + 1000))
+    return selected[:size]
+
+
+def _predict_patch_batch(
+    *,
+    prompt: str,
+    samples: list[dict],
+    method: str,
+    config: dict,
+    prediction_cache: dict | None,
+) -> list[dict]:
+    """Reuse identical prompt/sample evaluations within one APPE run."""
+    sample_ids = tuple(str(row.get("sample_id") or row.get("id")) for row in samples)
+    cache_key = (prompt, sample_ids)
+    if prediction_cache is not None and cache_key in prediction_cache:
+        return prediction_cache[cache_key]
+    predictions = predict_samples(prompt, samples, method, config)
+    if prediction_cache is not None:
+        prediction_cache[cache_key] = predictions
+    return predictions
+
+
 def evaluate_candidate_patch(
     *,
     config: dict,
@@ -174,16 +220,57 @@ def evaluate_candidate_patch(
     patch,
     clean_guard_batch: list[dict],
     adv_validation_batch: list[dict],
+    global_adv_validation_batch: list[dict] | None = None,
+    prediction_cache: dict | None = None,
 ) -> tuple[dict, PatchEvalResult]:
     old_prompt = memory.current_system_prompt
     temp_memory = memory.copy()
     temp_memory.add_prompt_patch(patch)
     new_prompt = temp_memory.current_system_prompt
 
-    old_clean_preds = predict_samples(old_prompt, clean_guard_batch, "APPE-old", config)
-    new_clean_preds = predict_samples(new_prompt, clean_guard_batch, "APPE-new", config)
-    old_adv_preds = predict_samples(old_prompt, adv_validation_batch, "APPE-old", config)
-    new_adv_preds = predict_samples(new_prompt, adv_validation_batch, "APPE-new", config)
+    global_adv_validation_batch = global_adv_validation_batch or adv_validation_batch
+    old_clean_preds = _predict_patch_batch(
+        prompt=old_prompt,
+        samples=clean_guard_batch,
+        method="APPE-old-clean",
+        config=config,
+        prediction_cache=prediction_cache,
+    )
+    new_clean_preds = _predict_patch_batch(
+        prompt=new_prompt,
+        samples=clean_guard_batch,
+        method="APPE-new-clean",
+        config=config,
+        prediction_cache=prediction_cache,
+    )
+    old_adv_preds = _predict_patch_batch(
+        prompt=old_prompt,
+        samples=adv_validation_batch,
+        method="APPE-old-targeted",
+        config=config,
+        prediction_cache=prediction_cache,
+    )
+    new_adv_preds = _predict_patch_batch(
+        prompt=new_prompt,
+        samples=adv_validation_batch,
+        method="APPE-new-targeted",
+        config=config,
+        prediction_cache=prediction_cache,
+    )
+    old_global_adv_preds = _predict_patch_batch(
+        prompt=old_prompt,
+        samples=global_adv_validation_batch,
+        method="APPE-old-global",
+        config=config,
+        prediction_cache=prediction_cache,
+    )
+    new_global_adv_preds = _predict_patch_batch(
+        prompt=new_prompt,
+        samples=global_adv_validation_batch,
+        method="APPE-new-global",
+        config=config,
+        prediction_cache=prediction_cache,
+    )
 
     old_clean_acc = accuracy(old_clean_preds)
     new_clean_acc = accuracy(new_clean_preds)
@@ -191,11 +278,28 @@ def evaluate_candidate_patch(
     new_adv_acc = accuracy(new_adv_preds)
     clean_drop = max(0.0, old_clean_acc - new_clean_acc)
     adv_gain = new_adv_acc - old_adv_acc
+    old_global_adv_acc = accuracy(old_global_adv_preds)
+    new_global_adv_acc = accuracy(new_global_adv_preds)
+    global_adv_gain = new_global_adv_acc - old_global_adv_acc
     clean_improvements, clean_regressions = _paired_change_counts(old_clean_preds, new_clean_preds)
     adv_improvements, adv_regressions = _paired_change_counts(old_adv_preds, new_adv_preds)
     adv_directional_p_value = _one_sided_binomial_p_value(adv_improvements, adv_regressions)
-    old_error_count = sum(bool(row.get("error")) for row in old_clean_preds + old_adv_preds)
-    new_error_count = sum(bool(row.get("error")) for row in new_clean_preds + new_adv_preds)
+    global_adv_improvements, global_adv_regressions = _paired_change_counts(
+        old_global_adv_preds,
+        new_global_adv_preds,
+    )
+    global_adv_directional_p_value = _one_sided_binomial_p_value(
+        global_adv_improvements,
+        global_adv_regressions,
+    )
+    old_error_count = sum(
+        bool(row.get("error"))
+        for row in old_clean_preds + old_adv_preds + old_global_adv_preds
+    )
+    new_error_count = sum(
+        bool(row.get("error"))
+        for row in new_clean_preds + new_adv_preds + new_global_adv_preds
+    )
 
     patch.estimated_adv_gain = adv_gain
     patch.estimated_clean_drop = clean_drop
@@ -211,11 +315,18 @@ def evaluate_candidate_patch(
         "new_adv_acc": new_adv_acc,
         "clean_drop": clean_drop,
         "adv_gain": adv_gain,
+        "targeted_adv_gain": adv_gain,
+        "old_global_adv_acc": old_global_adv_acc,
+        "new_global_adv_acc": new_global_adv_acc,
+        "global_adv_gain": global_adv_gain,
         "adv_improvements": adv_improvements,
         "adv_regressions": adv_regressions,
         "clean_improvements": clean_improvements,
         "clean_regressions": clean_regressions,
         "adv_directional_p_value": adv_directional_p_value,
+        "global_adv_improvements": global_adv_improvements,
+        "global_adv_regressions": global_adv_regressions,
+        "global_adv_directional_p_value": global_adv_directional_p_value,
         "old_error_count": old_error_count,
         "new_error_count": new_error_count,
         "token_cost": patch.token_cost,
@@ -234,6 +345,11 @@ def evaluate_candidate_patch(
         clean_improvements=clean_improvements,
         clean_regressions=clean_regressions,
         adv_directional_p_value=adv_directional_p_value,
+        adv_validation_count=len(adv_validation_batch),
+        global_adv_gain=global_adv_gain,
+        global_adv_improvements=global_adv_improvements,
+        global_adv_regressions=global_adv_regressions,
+        global_adv_directional_p_value=global_adv_directional_p_value,
         old_error_count=old_error_count,
         new_error_count=new_error_count,
     )
@@ -330,6 +446,9 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
     attacks_per_sample = int(appe_cfg.get("attacks_per_sample", 3))
     clean_guard_size = int(appe_cfg.get("clean_guard_size", 64))
     adv_validation_size = int(appe_cfg.get("adv_validation_size", 64))
+    global_adv_validation_size = int(
+        appe_cfg.get("global_adv_validation_size", adv_validation_size)
+    )
     max_candidates = int(appe_cfg.get("candidate_patches_per_round", 6))
     fast_eval = bool(appe_cfg.get("fast_eval", False))
 
@@ -341,7 +460,14 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
         prefix="calib_seen_adv",
     )
     save_jsonl(out_dir / "calib_seen_adv.jsonl", calib_seen_adv)
+    fixed_global_adv_guard = _stratified_sample_records(
+        calib_seen_adv,
+        global_adv_validation_size,
+        seed + 5500,
+    )
+    save_jsonl(out_dir / "global_seen_adv_guard.jsonl", fixed_global_adv_guard)
     fixed_clean_guard = sample_records(guard, clean_guard_size, seed + 6000)
+    patch_prediction_cache: dict = {}
     audit_original_size = int(
         appe_cfg.get("round_audit_original_size", min(len(calib), adv_validation_size))
         or len(calib)
@@ -365,12 +491,17 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
             "final_evaluation": "test only after prompt evolution is frozen",
             "blue_generation_requested": appe_cfg.get("blue_generation", "llm"),
             "blue_generation_effective": blue_mode,
-            "blue_diagnosis": "one representative failure per attack family",
+            "blue_diagnosis": (
+                f"up to {int(appe_cfg.get('blue_examples_per_group', 3))} "
+                "representative failures per attack family"
+            ),
             "patch_selection": "candidate patches are measured on calibration/guard data",
+            "candidate_validation": "target-family gain + global-seen non-inferiority + clean guard",
             "sizes": {
                 "calib": len(calib),
                 "calib_seen_adv": len(calib_seen_adv),
                 "fixed_clean_guard": len(fixed_clean_guard),
+                "fixed_global_adv_guard": len(fixed_global_adv_guard),
                 "audit_seen": len(audit_seen),
                 "audit_calib_clean": len(audit_calib_clean),
             },
@@ -503,7 +634,12 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
             )
             patch_validation_pool = [
                 row for row in calib_seen_adv if row.get("attack_type") == patch.attack_type
-            ] or calib_seen_adv
+            ]
+            if not patch_validation_pool:
+                raise RuntimeError(
+                    "No targeted calibration examples for canonical attack type "
+                    f"{patch.attack_type!r}; candidate={patch_json}"
+                )
             attack_seed_offset = sum(ord(char) for char in str(patch.attack_type))
             adv_validation_batch = sample_records(
                 patch_validation_pool,
@@ -516,6 +652,8 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
                 patch=patch,
                 clean_guard_batch=fixed_clean_guard,
                 adv_validation_batch=adv_validation_batch,
+                global_adv_validation_batch=fixed_global_adv_guard,
+                prediction_cache=patch_prediction_cache,
             )
             if use_meta_controller:
                 decision = controller.decide(patch, eval_result)
@@ -528,6 +666,7 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
             print(
                 f"[APPE] Round {round_idx}/{rounds}: patch {patch_idx}/{len(candidate_patch_jsons)} "
                 f"decision={decision}, adv_gain={eval_metrics['adv_gain']:.4f}, "
+                f"global_adv_gain={eval_metrics['global_adv_gain']:.4f}, "
                 f"clean_drop={eval_metrics['clean_drop']:.4f}",
                 flush=True,
             )
@@ -548,12 +687,19 @@ def run_appe(config: dict, *, variant: str = "full", output_dir: str | Path | No
                         "attack_type": patch.attack_type,
                         "defense_rule": patch.defense_rule,
                         "adv_gain": eval_metrics["adv_gain"],
+                        "targeted_adv_gain": eval_metrics["targeted_adv_gain"],
+                        "global_adv_gain": eval_metrics["global_adv_gain"],
                         "clean_drop": eval_metrics["clean_drop"],
                         "adv_improvements": eval_metrics["adv_improvements"],
                         "adv_regressions": eval_metrics["adv_regressions"],
                         "clean_improvements": eval_metrics["clean_improvements"],
                         "clean_regressions": eval_metrics["clean_regressions"],
                         "adv_directional_p_value": eval_metrics["adv_directional_p_value"],
+                        "global_adv_improvements": eval_metrics["global_adv_improvements"],
+                        "global_adv_regressions": eval_metrics["global_adv_regressions"],
+                        "global_adv_directional_p_value": eval_metrics[
+                            "global_adv_directional_p_value"
+                        ],
                         "old_error_count": eval_metrics["old_error_count"],
                         "new_error_count": eval_metrics["new_error_count"],
                         "token_cost": patch.token_cost,

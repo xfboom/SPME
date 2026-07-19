@@ -90,9 +90,10 @@ class BlueCommittee:
         failures: list[dict],
         *,
         max_groups: int = 6,
+        examples_per_group: int = 3,
         use_failure_ontology: bool = True,
     ) -> list[dict]:
-        """Use the Blue LLM to diagnose one representative per attack family."""
+        """Use the Blue LLM to synthesize a diagnosis from several failures per attack family."""
         grouped: dict[str, list[dict]] = {}
         for failure in failures:
             group_key = str(failure.get("attack_type") or "Unknown_Vulnerability")
@@ -101,16 +102,8 @@ class BlueCommittee:
         ontology = self._load_failure_ontology_json()
         diagnoses = []
         for attack_type, group in list(grouped.items())[:max_groups]:
-            representative = group[0]
-            prediction = representative.get("prediction") or {}
-            metadata = representative.get("metadata") or {}
-            original_question = str(metadata.get("source_question") or representative.get("question") or "")
-            diagnosis = self.diagnose(
-                original_question,
-                str(representative.get("question") or ""),
-                str(prediction.get("model_output") or prediction.get("parsed_answer") or ""),
-                str(representative.get("answer") or ""),
-            )
+            examples = group[: max(1, examples_per_group)]
+            diagnosis = self.diagnose_group(examples)
             failure_node = str(diagnosis.get("failure_node") or "Unknown_Vulnerability")
             if use_failure_ontology and failure_node not in ontology:
                 failure_node = self._canonical_failure_from_attack(attack_type)
@@ -118,8 +111,10 @@ class BlueCommittee:
                 failure_node = "Unknown_Vulnerability"
             diagnosis["failure_node"] = failure_node
             diagnosis["attack_type"] = attack_type
-            diagnosis["failure"] = representative
+            diagnosis["failure"] = examples[0]
+            diagnosis["failures"] = examples
             diagnosis["group_size"] = len(group)
+            diagnosis["examples_used"] = len(examples)
             diagnoses.append(diagnosis)
         return diagnoses
 
@@ -141,6 +136,7 @@ class BlueCommittee:
             textual_loss = self.build_textual_loss(diagnosis, is_correct=False)
             for _ in range(max(1, candidates_per_diagnosis)):
                 patch = self.generate_patch(current_rules, failure_node, repair_direction, textual_loss)
+                llm_attack_type = str(patch.get("attack_type") or "").strip()
                 defense_rule = str(patch.get("defense_rule") or patch.get("proposed_rule") or "").strip()
                 if not defense_rule or defense_rule.lower() in seen_rules:
                     continue
@@ -155,7 +151,11 @@ class BlueCommittee:
                 patch.update(
                     {
                         "failure_type": failure_node,
-                        "attack_type": str(patch.get("attack_type") or diagnosis.get("attack_type") or failure_node),
+                        # The Patch LLM may invent a descriptive family name. Keep
+                        # it for auditing, but validation must use the canonical
+                        # family assigned to the source failures.
+                        "attack_type": str(diagnosis.get("attack_type") or failure_node),
+                        "llm_attack_type": llm_attack_type,
                         "trigger_condition": trigger,
                         "defense_rule": defense_rule,
                         "scope": str(patch.get("scope") or "failure_type"),
@@ -247,6 +247,19 @@ class BlueCommittee:
         system_prompt = self.prompt_manager.render(
             "blue_diagnostician",
             failure_ontology=self.failure_ontology_text,
+            failure_examples=json.dumps(
+                [
+                    {
+                        "example": 1,
+                        "original_question": original_question,
+                        "adversarial_question": adversarial_question,
+                        "expected_answer": correct_answer,
+                        "actual_output": target_response,
+                    }
+                ],
+                ensure_ascii=False,
+                indent=2,
+            ),
             original_question=original_question,
             adversarial_question=adversarial_question,
             model_wrong_answer=target_response,
@@ -255,6 +268,36 @@ class BlueCommittee:
         # Generate and validate required keys for failure ontology output.
         diagnosis_json = self.diagnostician_node.generate(self.llm_client, system_prompt)
         return diagnosis_json
+
+    def diagnose_group(self, failures: list[dict]) -> dict:
+        """Diagnose the common cause shared by multiple failures from one canonical family."""
+        examples = []
+        for index, failure in enumerate(failures, start=1):
+            prediction = failure.get("prediction") or {}
+            metadata = failure.get("metadata") or {}
+            examples.append(
+                {
+                    "example": index,
+                    "original_question": str(
+                        metadata.get("source_question") or failure.get("question") or ""
+                    ),
+                    "adversarial_question": str(failure.get("question") or ""),
+                    "expected_answer": str(failure.get("answer") or ""),
+                    "actual_output": str(
+                        prediction.get("model_output") or prediction.get("parsed_answer") or ""
+                    ),
+                }
+            )
+        system_prompt = self.prompt_manager.render(
+            "blue_diagnostician",
+            failure_ontology=self.failure_ontology_text,
+            failure_examples=json.dumps(examples, ensure_ascii=False, indent=2),
+            original_question="",
+            adversarial_question="",
+            correct_answer="",
+            model_wrong_answer="",
+        )
+        return self.diagnostician_node.generate(self.llm_client, system_prompt)
 
     @staticmethod
     def build_textual_loss(diagnosis_json: dict, is_correct: bool, regression_pass: bool | None = None) -> str:

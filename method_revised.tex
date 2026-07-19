@@ -1,0 +1,166 @@
+\section{Method}
+
+APPE improves the adversarial robustness of a frozen language model by
+evolving a memory of localized prompt patches. As shown in
+Figure~\ref{fig:appe_framework}, its offline loop has three stages:
+(1) discover clean-correct but adversarial-wrong examples, (2) diagnose each
+failure and generate a targeted repair, and (3) admit the repair only if it
+improves adversarial performance without violating clean-performance or
+prompt-budget constraints. The final prompt combines a stable base instruction
+with a budgeted subset of accepted patches. At each round, APPE discovers
+failures under the current prompt, generates and evaluates candidate patches,
+updates the memory through accept--merge--reject decisions, and reassembles the
+prompt for the next round.
+
+\subsection{Problem Formulation}
+
+Let $f_\theta$ be a frozen target model, $p_0$ a base prompt, and
+$\mathcal{D}_{\mathrm{clean}}=\{(x_i,y_i)\}_{i=1}^{N}$ a clean reasoning
+dataset. An answer-preserving mutation $a\in\mathcal{A}$ transforms $x$ into
+$\tilde{x}=a(x)$ while retaining the target answer $y$. Let $\mathcal{Z}$ be
+the candidate-patch space and $M\subseteq\mathcal{Z}$ a persistent patch
+memory. APPE seeks a memory that improves adversarial accuracy subject to
+clean-performance and prompt-cost constraints:
+\begin{equation}
+\begin{aligned}
+\max_{M\subseteq\mathcal{Z}}\quad
+&\operatorname{Acc}_{\mathrm{adv}}\!\left(f_\theta,p(M)\right) \\
+\text{s.t.}\quad
+&\operatorname{Acc}_{\mathrm{clean}}\!\left(f_\theta,p(M)\right)
+\geq \operatorname{Acc}_{\mathrm{clean}}(f_\theta,p_0)-\epsilon,\\
+&C_{\mathrm{tok}}(p(M))\leq B,
+\end{aligned}
+\label{eq:appe_objective}
+\end{equation}
+where $p(M)$ appends selected patches to $p_0$, $\epsilon$ is the maximum
+tolerated clean-accuracy drop, and $B$ is the prompt budget. Because patch
+utilities are non-additive and observable only through black-box model
+queries, APPE approximates this objective through sequential evaluation and
+greedy admission.
+
+At round $t$, APPE maintains an active memory
+$M_t=\{z_1,\ldots,z_m\}$ and uses
+\begin{equation}
+p_t=\operatorname{Assemble}\!\left(
+p_0,\operatorname{Select}_{B}(M_t)\right),
+\label{eq:round_prompt}
+\end{equation}
+where $\operatorname{Select}_{B}$ returns a utility-ranked subset whose total
+token cost does not exceed $B$. The base prompt therefore remains unchanged;
+only the budgeted repair memory evolves across rounds.
+
+\subsection{Failure Discovery and Patch Generation}
+
+At evolution round $t$, the red team applies answer-preserving mutations to
+clean examples and evaluates both versions under the current prompt $p_t$. A
+failure triggers patch generation only when
+\begin{equation}
+\operatorname{Eval}(f_\theta(p_t,x),y)=1,
+\qquad
+\operatorname{Eval}(f_\theta(p_t,\tilde{x}),y)=0.
+\label{eq:failure_condition}
+\end{equation}
+This condition isolates vulnerabilities caused by the perturbation rather than
+examples the model cannot solve in their clean form.
+
+A blue-team LLM maps each recorded failure to a typed ontology category and
+summarizes it as $d=(\tau,c,u)$, where $\tau$ is the failure type, $c$ its
+applicability condition, and $u$ the repair direction. Using the category
+definition, repair prior, and failed clean--adversarial pair, it proposes a
+localized repair rule rather than a full-prompt rewrite. For example, a
+numeric-distraction patch may instruct the model to use only quantities
+required by the final question, whereas a format-trap patch may reinforce the
+required output schema. The ontology also covers failures such as irrelevant
+context, logic inversion, variable confusion, and misleading intermediate
+answers; its role is to constrain diagnosis and provide category-specific
+repair priors rather than determine the final patch mechanically.
+
+The generator may propose multiple candidates for the same diagnosis. Each
+candidate stores its category, attack family, applicability condition, repair
+rule, scope, and source evidence. Evaluation statistics, token cost, and
+lifecycle state are attached during admission. This structured representation
+makes repairs attributable and removable while preserving the example-level
+evidence from which they were derived.
+
+\subsection{Clean-Constrained Patch Admission}
+
+Given the current memory $M_t$, a deterministic meta-controller evaluates the
+state-dependent marginal utility of each candidate patch $z$. The candidate is
+first added temporarily to $M_t$ and compared with the current memory on three
+disjoint validation views: a targeted adversarial replay batch from its attack
+family, a global batch covering all seen attack families, and a clean guard
+batch. These comparisons estimate targeted gain, global adversarial gain, and
+clean drop, respectively. Test examples are never used for patch admission.
+Writing $p_t^{+z}$ for the prompt obtained by temporarily adding $z$, APPE
+computes
+\begin{equation}
+\begin{aligned}
+\widehat{g}_{\mathrm{adv}}
+&=\operatorname{Acc}_{\mathrm{adv}}(p_t^{+z})
+-\operatorname{Acc}_{\mathrm{adv}}(p_t),\\
+\widehat{g}_{\mathrm{global}}
+&=\operatorname{Acc}_{\mathrm{global}}(p_t^{+z})
+-\operatorname{Acc}_{\mathrm{global}}(p_t),\\
+\widehat{d}_{\mathrm{clean}}
+&=\max\!\left\{0,
+\operatorname{Acc}_{\mathrm{clean}}(p_t)
+-\operatorname{Acc}_{\mathrm{clean}}(p_t^{+z})\right\}.
+\end{aligned}
+\label{eq:patch_metrics}
+\end{equation}
+The targeted batch tests whether the patch repairs its diagnosed failure
+family, while the global batch prevents a local repair from degrading other
+seen attack families.
+
+The controller score is
+\begin{equation}
+\begin{aligned}
+S(z\mid M_t)={}&
+\widehat{g}_{\mathrm{adv}}(z\mid M_t)
++\kappa\widehat{g}_{\mathrm{global}}(z\mid M_t)
+\\
+&-\lambda\widehat{d}_{\mathrm{clean}}(z\mid M_t)
+-\mu\bar{C}_{\mathrm{tok}}(z)\\
+&
+-\nu R_{\mathrm{red}}(z,M_t)
+-\rho R_{\mathrm{conf}}(z,M_t)
+\\
+&+\alpha Q_{\mathrm{spec}}(z)
++\beta Q_{\mathrm{gen}}(z)
++\gamma Q_{\mathrm{interp}}(z).
+\end{aligned}
+\label{eq:controller_score}
+\end{equation}
+The score combines targeted and global adversarial gains, clean drop,
+normalized token cost, redundancy, conflict risk, and fixed quality heuristics
+for specificity, scope, and interpretability. It is a practical surrogate
+rather than a theoretically calibrated utility.
+
+The controller rejects a patch if its clean drop exceeds $\delta$, its global
+adversarial performance violates a non-inferiority margin, or its conflict risk
+exceeds a fixed threshold. A candidate with targeted adversarial gain at least
+$\eta$ and $S(z\mid M_t)\geq0$ is accepted when it adds a distinct repair. If
+it is redundant with an active patch of the same category, only its evidence
+and evaluation statistics are merged; the existing repair rule is unchanged.
+Other candidates are rejected. After each round, persistently ineffective or
+high-conflict patches are pruned. If the memory exceeds its budget, patches
+are ranked by stored utility, adversarial gain, clean risk, conflict risk,
+redundancy, and token cost, and only the highest-ranked patches are retained. This
+accept--merge--reject procedure provides a greedy approximation to
+Equation~\ref{eq:appe_objective}.
+
+\subsection{Inference with Patch Memory}
+
+After $T$ offline evolution rounds, APPE constructs
+\begin{equation}
+p^*=\operatorname{Assemble}\!\left(
+p_0,\operatorname{Select}_{B}(M_T)\right),
+\label{eq:final_prompt}
+\end{equation}
+where $\operatorname{Select}_{B}$ returns a utility-ranked subset of active
+patches within budget $B$. The selected patches are appended under a
+patch-memory section and instructed to apply only when their conditions are
+relevant. Applicability conditions are interpreted in context by the target
+LLM; they are not executed by an external router. The selected subset is fixed
+across test inputs, so inference requires neither model updates nor red--blue
+evolution and introduces only the token cost of the retained patches.

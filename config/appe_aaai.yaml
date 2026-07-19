@@ -32,7 +32,8 @@ model:
 appe:
   blue_generation: "llm"
   blue_max_groups: 3
-  blue_candidates_per_diagnosis: 2
+  blue_examples_per_group: 3
+  blue_candidates_per_diagnosis: 4
   blue_max_output_tokens: 2048
   patch_max_output_tokens: 2048
   blue_fallback_to_templates: false
@@ -41,7 +42,8 @@ appe:
   attacks_per_sample: 3
   clean_guard_size: 64
   adv_validation_size: 64
-  candidate_patches_per_round: 6
+  global_adv_validation_size: 64
+  candidate_patches_per_round: 12
   enable_round_rollback: true
   rollback_clean_drop: 0.02
   rollback_seen_drop: 0.02
@@ -66,6 +68,8 @@ controller:
   mu_token: 0.001
   nu_redundancy: 0.5
   rho_conflict: 0.5
+  global_adv_weight: 0.5
+  max_global_adv_drop: 0.02
   min_adv_net_improvements: 6
   max_adv_directional_p_value: 0.05
 
@@ -83,6 +87,7 @@ smoke:
   attacks_per_sample: 1
   clean_guard_size: 4
   adv_validation_size: 4
+  global_adv_validation_size: 4
 
 medium:
   calib_size: 20
@@ -94,7 +99,10 @@ medium:
   attacks_per_sample: 3
   clean_guard_size: 8
   adv_validation_size: 16
-  candidate_patches_per_round: 4
+  global_adv_validation_size: 16
+  blue_examples_per_group: 3
+  blue_candidates_per_diagnosis: 3
+  candidate_patches_per_round: 8
   fast_eval: true
   evolution_clean_eval_size: 20
   evolution_seen_eval_size: 60

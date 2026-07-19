@@ -10,7 +10,7 @@ from scripts.prepare_table1_datasets import DATASETS, prepare_dataset
 from scripts.run_aaai_experiment import run_aaai_experiment
 
 
-PROTOCOL_VERSION = "table1-v3-llm-blue-calib-heldout"
+PROTOCOL_VERSION = "table1-v4-targeted-global-blue-calib-heldout"
 PAPER_METHODS = ["Base", "CoT", "LongDef", "GlobalDef", "FreeRef", "ValSelect", "APPE"]
 METHOD_NAMES = {
     "Base Prompt": "Base",
